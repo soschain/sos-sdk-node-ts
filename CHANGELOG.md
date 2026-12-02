@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start and check reviewed professional wallet presentations using a fresh
+  registered-profile proof and a pinned verifier request origin.
+
 - Request and validate authorization-code wallet offers for registered
   professionals and return the standard by-value wallet launch URI.
 
