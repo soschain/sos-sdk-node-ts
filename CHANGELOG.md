@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.3 - 2026-12-02
+
 - Read and update the signed employee’s own presentation name through the
   registered workforce client. Confirm writes with an independent read and
   accept only the alternate-name receipt.
