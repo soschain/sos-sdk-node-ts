@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Request and validate authorization-code wallet offers for registered
+  professionals and return the standard by-value wallet launch URI.
+
 - Let a registered professional request a configured wallet credential type
   through the existing tenant offer endpoint.
 
