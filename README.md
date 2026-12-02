@@ -464,3 +464,16 @@ with the same registered profile inputs plus the exact reviewed
 The SDK requests the authorization-code grant and validates the returned
 tenant, credential configuration, external server and opaque issuer state.
 Return only the resulting `launchUri` to the account that requested it.
+
+## Present a reviewed professional credential
+
+Use `startProfessionalWalletPresentation` with the same authenticated
+registered-profile options, the reviewed `credentialConfigurationId` and
+the server-configured HTTPS `verifierRequestOrigin`. Return its `launchUri`
+and opaque `reference` to the authenticated account. For a later status
+check, reauthorize that profile and call
+`checkProfessionalWalletPresentation` with the same profile and configuration
+plus the `reference`. Each call signs a fresh proof for the tenant's
+`_present` endpoint. The response contains only `outcome`, and the Gateway
+consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
+[OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)

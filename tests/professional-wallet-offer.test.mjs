@@ -2,6 +2,8 @@
 // configured tenant. Optional reviewed configurations add only their exact ID to
 // the request. The tenant returns an offer under its own issuer URL. An external launch also
 // binds the selected authorization server, configuration and opaque issuer state.
+// Starting and checking a reviewed presentation uses the same tenant proof
+// with a fresh request ID and limits the reply to a wallet link or status.
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {randomBytes} from 'node:crypto'
@@ -13,6 +15,67 @@ import * as sdk from '../dist/index.js'
 import {getIndividualMemberIdentityVC} from 'sos-data-utils-ts/individual-smart'
 
 const {prepareProfessionalWalletOffer} = sdk
+
+test('starts and checks a reviewed presentation without transporting wallet contents', async t => {
+  const route = {tenantId: e.tenantId, jurisdiction: 'CA-BC', sector: 'health-tech'}
+  const profile = {clientId: e.resourceUuid, actorDid: `${e.didWeb}:employee`, role: HealthcareActorRoles.Paramedic}
+  const credentialConfigurationId = 'FixtureReview-Case_1'
+  const reference = randomBytes(32).toString('base64url')
+  const clientId = 'x509_hash:' + randomBytes(32).toString('base64url')
+  const verifierRequestOrigin = 'https://verifier.example'
+  const requestUri = verifierRequestOrigin + '/wallet/request.jwt/presentation'
+  const submissions = []
+  const proofs = []
+  let statusCode = 201
+  let reply = {reference, clientId, requestUri, requestUriMethod: 'post', vp_token: 'verifier-private'}
+  const server = createServer(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    submissions.push({path: request.url, body: JSON.parse(body)})
+    response.writeHead(statusCode, {'content-type': 'application/json'})
+    response.end(JSON.stringify(reply))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const gatewayBaseUrl = `http://127.0.0.1:${server.address().port}`
+  const wallet = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/identity/openid/wallet`
+  const options = {gatewayBaseUrl, route, profile, credentialConfigurationId, verifierRequestOrigin, allowLoopbackHttp: true,
+    credentialIssuer: gatewayBaseUrl.replace('http:', 'https:') + wallet,
+    signPresentation: async ({clientId, payload}) => {
+      assert.equal(clientId, profile.clientId)
+      assert.equal(payload.aud, gatewayBaseUrl + wallet + '/_present')
+      assert.equal(payload.vp.verifiableCredential[0].credentialSubject.id, profile.actorDid)
+      proofs.push(payload.jti)
+      return payload.jti
+    },
+  }
+  const started = await sdk.startProfessionalWalletPresentation(options)
+  const launch = new URL(started.launchUri)
+  assert.deepEqual(Object.keys(started).sort(), ['launchUri', 'reference'])
+  assert.equal(started.reference, reference)
+  assert.equal(launch.protocol, 'haip-vp:')
+  assert.deepEqual(Object.fromEntries(launch.searchParams), {
+    client_id: clientId, request_uri: requestUri, request_uri_method: 'post',
+  })
+  assert.deepEqual(submissions[0], {path: wallet + '/_present', body: {
+    client_id: profile.clientId, vp_token: proofs[0], credential_configuration_id: credentialConfigurationId,
+  }})
+  reply = {...reply, requestUri: 'https://untrusted.invalid/request'}
+  await assert.rejects(sdk.startProfessionalWalletPresentation(options), /wallet presentation request/i)
+  statusCode = 200
+  for (const outcome of ['pending', 'verified', 'denied', 'failed']) {
+    reply = {outcome, vp_token: 'private-proof', reason: 'private-information'}
+    assert.deepEqual(await sdk.checkProfessionalWalletPresentation({...options, reference}), {outcome})
+    assert.deepEqual(submissions.at(-1), {path: wallet + '/_present', body: {
+      client_id: profile.clientId, vp_token: proofs.at(-1), credential_configuration_id: credentialConfigurationId, reference,
+    }})
+  }
+  assert.equal(new Set(proofs).size, proofs.length)
+  await assert.rejects(sdk.checkProfessionalWalletPresentation({...options, reference: 'foreign/path'}), /reference/i)
+  reply = {outcome: 'success'}
+  await assert.rejects(sdk.checkProfessionalWalletPresentation({...options, reference}), /wallet presentation result/i)
+})
 
 test('authorizes the professional profile at its tenant and accepts only an offer from that same tenant', async t => {
   const route = {tenantId: e.tenantId, jurisdiction: 'EU', sector: 'health-care'}

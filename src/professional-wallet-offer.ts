@@ -24,6 +24,58 @@ export type PrepareProfessionalWalletAuthorizationCodeOfferOptions = PrepareProf
   authorizationServerIssuer: string
 }>
 
+export type ProfessionalWalletPresentationOptions = PrepareProfessionalWalletOfferOptions & Readonly<{
+  credentialConfigurationId: string
+}>
+
+const walletReferencePattern = /^[A-Za-z0-9_-]{43}$/u
+
+/** Starts a reviewed credential presentation and constructs the verifier's wallet link. */
+export async function startProfessionalWalletPresentation(
+  options: ProfessionalWalletPresentationOptions & Readonly<{verifierRequestOrigin: string}>,
+): Promise<Readonly<{reference: string; launchUri: string}>> {
+  const verifier = URL.parse(options.verifierRequestOrigin)
+  if (!verifier || verifier.protocol !== 'https:' || verifier.href !== verifier.origin + '/') {
+    throw new TypeError('A trusted HTTPS wallet verifier origin is required')
+  }
+  const {result} = await requestProfessionalWalletPresentation(options)
+  if (!isRecord(result) || typeof result.reference !== 'string' || !walletReferencePattern.test(result.reference)
+    || typeof result.clientId !== 'string' || !/^x509_hash:[A-Za-z0-9_-]{43}$/u.test(result.clientId)
+    || typeof result.requestUri !== 'string') throw new Error('Invalid wallet presentation request from the tenant')
+  const request = URL.parse(result.requestUri)
+  if (!request || request.origin !== verifier.origin || request.username || request.password || request.hash || request.protocol !== 'https:') {
+    throw new Error('Invalid wallet presentation request from the tenant')
+  }
+  // The reference verifier's post_get capability also permits ordinary GET.
+  const method = result.requestUriMethod === 'post_get' ? 'get' : result.requestUriMethod
+  if (method !== 'get' && method !== 'post') throw new Error('Invalid wallet presentation request from the tenant')
+  const query = new URLSearchParams({client_id: result.clientId, request_uri: request.href, request_uri_method: method})
+  return {reference: result.reference, launchUri: `haip-vp://?${query}`}
+}
+
+/** Checks a presentation with a new registered-profile proof and returns only its status. */
+export async function checkProfessionalWalletPresentation(
+  options: ProfessionalWalletPresentationOptions & Readonly<{reference: string}>,
+): Promise<Readonly<{outcome: 'pending' | 'verified' | 'denied' | 'failed'}>> {
+  if (typeof options.reference !== 'string' || !walletReferencePattern.test(options.reference)) {
+    throw new TypeError('Wallet presentation reference is invalid')
+  }
+  const {result} = await requestProfessionalWalletPresentation(options, options.reference)
+  const outcome = isRecord(result) ? result.outcome : undefined
+  if (outcome !== 'pending' && outcome !== 'verified' && outcome !== 'denied' && outcome !== 'failed') {
+    throw new Error('Invalid wallet presentation result from the tenant')
+  }
+  return {outcome}
+}
+
+function requestProfessionalWalletPresentation(options: ProfessionalWalletPresentationOptions, reference?: string) {
+  const {clientId, actorDid, role} = options.profile
+  if (!clientId || !actorDid || !role) throw new TypeError('A registered professional and role are required')
+  if (!options.credentialConfigurationId) throw new TypeError('Wallet credential configuration ID is required')
+  return requestRegisteredWalletAction(options, '_present', clientId, buildProfessionalEmployeeCredential({actorDid, role}),
+    {credentialConfigurationId: options.credentialConfigurationId, reference})
+}
+
 export type PrepareIndividualAgeWalletOfferOptions = WalletOfferOptions & Readonly<{
   profile: Readonly<{clientId: string; actorDid: string; subjectDid: string; relationship: string}>
 }>
@@ -62,8 +114,8 @@ export async function prepareProfessionalWalletAuthorizationCodeOffer(
   if (!validAuthorizationServer(authorizationServerIssuer)) {
     throw new TypeError('Wallet authorization server must be a trusted HTTPS issuer')
   }
-  const {issuer, result} = await requestRegisteredWalletOffer(options, '_authorize', clientId,
-    buildProfessionalEmployeeCredential({actorDid, role}), credentialConfigurationId, authorizationServerIssuer)
+  const {issuer, result} = await requestRegisteredWalletAction(options, '_authorize', clientId,
+    buildProfessionalEmployeeCredential({actorDid, role}), {credentialConfigurationId, authorizationServerIssuer})
   const offer = isRecord(result) ? result.credentialOffer : undefined
   const code = isRecord(offer) && isRecord(offer.grants) && Object.keys(offer.grants).length === 1
     ? offer.grants.authorization_code : undefined
@@ -114,7 +166,7 @@ async function prepareRegisteredWalletOffer(
   credential: object,
   credentialConfigurationId?: string,
 ): Promise<PreparedProfessionalWalletOffer> {
-  const {issuer, result} = await requestRegisteredWalletOffer(options, action, clientId, credential, credentialConfigurationId)
+  const {issuer, result} = await requestRegisteredWalletAction(options, action, clientId, credential, {credentialConfigurationId})
   const prefix = issuer.href + '/credential-offers/'
   if (!isRecord(result) || typeof result.offerUri !== 'string' || !result.offerUri.startsWith(prefix)
     || !/^[A-Za-z0-9_-]{43}$/u.test(result.offerUri.slice(prefix.length))
@@ -124,14 +176,14 @@ async function prepareRegisteredWalletOffer(
   return {offerUri: result.offerUri, transactionCode: result.transactionCode}
 }
 
-async function requestRegisteredWalletOffer(
+async function requestRegisteredWalletAction(
   options: WalletOfferOptions,
-  action: '_authorize' | '_authorize-proof-of-age',
+  action: '_authorize' | '_authorize-proof-of-age' | '_present',
   clientId: string,
   credential: object,
-  credentialConfigurationId?: string,
-  authorizationServerIssuer?: string,
+  matched: Readonly<{credentialConfigurationId?: string; authorizationServerIssuer?: string; reference?: string}>,
 ): Promise<Readonly<{issuer: URL; result: unknown}>> {
+  const {credentialConfigurationId, authorizationServerIssuer, reference} = matched
   if (credentialConfigurationId !== undefined &&
       (typeof credentialConfigurationId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(credentialConfigurationId))) {
     throw new TypeError('Wallet credential configuration ID is invalid')
@@ -165,8 +217,11 @@ async function requestRegisteredWalletOffer(
     body: JSON.stringify({client_id: clientId, vp_token: vpToken,
       ...(credentialConfigurationId === undefined ? {} : {credential_configuration_id: credentialConfigurationId}),
       ...(authorizationServerIssuer !== undefined && {grant_type: 'authorization_code'}),
+      ...(reference !== undefined && {reference}),
     }),
   })
-  if (response.status !== 201) throw new Error(`Wallet authorization failed with HTTP ${response.status}`)
+  if (response.status !== (reference === undefined ? 201 : 200)) {
+    throw new Error(`Wallet authorization failed with HTTP ${response.status}`)
+  }
   return {issuer, result: await response.json()}
 }
