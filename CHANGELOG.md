@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let a registered professional request a configured wallet credential type
+  through the existing tenant offer endpoint.
+
 ## 0.7.3 - 2026-12-02
 
 - Read and update the signed employee’s own presentation name through the

@@ -1,5 +1,6 @@
 // Flow contract: reuse shared synthetic fixtures. A signed profile proof is sent only to the
-// configured tenant. The tenant returns an offer under its own issuer URL.
+// configured tenant. Optional reviewed configurations add only their exact ID to
+// the request. The tenant returns an offer under its own issuer URL.
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {randomBytes} from 'node:crypto'
@@ -19,6 +20,7 @@ test('authorizes the professional profile at its tenant and accepts only an offe
   const reference = randomBytes(32).toString('base64url')
   const proof = 'synthetic-signed-professional-proof'
   const calls = []
+  let signatures = 0
   let accept = true
   let foreign = false
   const server = createServer(async (request, response) => {
@@ -37,6 +39,7 @@ test('authorizes the professional profile at its tenant and accepts only an offe
   const result = {offerUri: `${credentialIssuer}/credential-offers/${reference}`, transactionCode: '000001'}
   const options = {gatewayBaseUrl, route, profile, allowLoopbackHttp: true,
     signPresentation: async ({clientId, payload}) => {
+      signatures += 1
       assert.equal(clientId, profile.clientId)
       assert.equal(payload.client_id, profile.clientId)
       assert.equal(payload.aud, gatewayBaseUrl + routePath)
@@ -50,6 +53,16 @@ test('authorizes the professional profile at its tenant and accepts only an offe
   await assert.rejects(prepareProfessionalWalletOffer({...options, allowLoopbackHttp: false}), /https/iu)
   assert.deepEqual(await prepareProfessionalWalletOffer(options), result)
   assert.deepEqual(calls, [{method: 'POST', path: routePath, body: {client_id: profile.clientId, vp_token: proof}}])
+  // Mixed case and punctuation exercise exact transport independently of the client ID.
+  const credentialConfigurationId = 'FixtureReview-Case_1'
+  assert.deepEqual(await prepareProfessionalWalletOffer({...options, credentialConfigurationId}), result)
+  assert.deepEqual(calls.at(-1), {method: 'POST', path: routePath,
+    body: {client_id: profile.clientId, vp_token: proof, credential_configuration_id: credentialConfigurationId}})
+  for (const invalid of ['', 'with space', 'other/issuer', 'a'.repeat(101), null]) {
+    await assert.rejects(prepareProfessionalWalletOffer({...options, credentialConfigurationId: invalid}), /configuration/iu)
+  }
+  assert.equal(signatures, 2)
+  assert.equal(calls.length, 2)
   foreign = true
   await assert.rejects(prepareProfessionalWalletOffer(options), /offer/iu)
   accept = false
@@ -65,7 +78,7 @@ test('requests a proof of age for the unlocked member without sending evidence o
   const result = {offerUri: `${issuer}/credential-offers/${reference}`, transactionCode: '000001'}
   const proof = 'synthetic-signed-individual-proof'
   const offer = await sdk.prepareIndividualAgeWalletOffer({
-    gatewayBaseUrl: e.httpsBaseUrl, route, profile,
+    gatewayBaseUrl: e.httpsBaseUrl, route, profile, credentialConfigurationId: e.resourceUuid,
     signPresentation: async ({clientId, payload}) => {
       assert.equal(clientId, profile.clientId)
       assert.equal(payload.aud, issuer + '/_authorize-proof-of-age')

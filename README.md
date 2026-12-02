@@ -428,7 +428,7 @@ Call `prepareProfessionalWalletOffer` on the server after authenticating
 the portal account and opening its registered professional profile. Resolve the
 gateway URL, tenant route, actor DID, registered client and active role from
 that server-side profile. Use its registered presentation signing operation
-and the configured issuer client from the Antifraud Node SDK.
+and the configured tenant wallet issuer URL.
 
 ```ts
 import { prepareProfessionalWalletOffer } from 'sos-sdk-node-ts'
@@ -442,9 +442,16 @@ const offer = await prepareProfessionalWalletOffer({
     role: registeredProfessionalRole,
   },
   signPresentation: registeredCustody.signActorPresentationJws,
-  issuer: configuredCredentialProvider,
+  credentialIssuer: configuredTenantWalletIssuerUrl,
+  credentialConfigurationId: configuredProfessionalCredentialId,
 })
 ```
+
+For a reviewed employer identity or qualification offer, use the exact
+`credentialConfigurationId` enabled by the trusted tenant issuer. Omit it for
+the tenant's default occupation offer. The SDK sends this selection with the
+registered profile proof. The issuer independently checks evidence and holder
+eligibility and supplies the credential claims.
 
 Return `offerUri` and `transactionCode` only to the same authenticated
 account. Display the code separately from the offer link or QR. Keep the

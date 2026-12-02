@@ -15,6 +15,7 @@ type WalletOfferOptions = Readonly<{
 }>
 
 export type PrepareProfessionalWalletOfferOptions = WalletOfferOptions & Readonly<{
+  credentialConfigurationId?: string
   profile: Readonly<{clientId: string; actorDid: string; role: string}>
 }>
 
@@ -41,7 +42,8 @@ function walletUrl(options: WalletOfferOptions): URL {
 export async function prepareProfessionalWalletOffer(options: PrepareProfessionalWalletOfferOptions): Promise<PreparedProfessionalWalletOffer> {
   const {clientId, actorDid, role} = options.profile
   if (!clientId || !actorDid || !role) throw new TypeError('A registered professional and role are required')
-  return prepareRegisteredWalletOffer(options, '_authorize', clientId, buildProfessionalEmployeeCredential({actorDid, role}))
+  return prepareRegisteredWalletOffer(options, '_authorize', clientId, buildProfessionalEmployeeCredential({actorDid, role}),
+    options.credentialConfigurationId)
 }
 
 /** Authorizes the current member to receive their own age attestation. Evidence is resolved by the issuer. */
@@ -57,7 +59,12 @@ async function prepareRegisteredWalletOffer(
   action: '_authorize' | '_authorize-proof-of-age',
   clientId: string,
   credential: object,
+  credentialConfigurationId?: string,
 ): Promise<PreparedProfessionalWalletOffer> {
+  if (credentialConfigurationId !== undefined &&
+      (typeof credentialConfigurationId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(credentialConfigurationId))) {
+    throw new TypeError('Wallet credential configuration ID is invalid')
+  }
   const wallet = walletUrl(options)
   const issuerPath = wallet.pathname
   const endpoint = new URL(`${issuerPath}/${action}`, wallet)
@@ -81,7 +88,9 @@ async function prepareRegisteredWalletOffer(
   const response = await (options.fetch ?? fetch)(endpoint, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: {accept: 'application/json', 'content-type': 'application/json'},
-    body: JSON.stringify({client_id: clientId, vp_token: vpToken}),
+    body: JSON.stringify({client_id: clientId, vp_token: vpToken,
+      ...(credentialConfigurationId === undefined ? {} : {credential_configuration_id: credentialConfigurationId}),
+    }),
   })
   if (response.status !== 201) throw new Error(`Wallet authorization failed with HTTP ${response.status}`)
   const result = await response.json() as {offerUri?: unknown; transactionCode?: unknown} | null
