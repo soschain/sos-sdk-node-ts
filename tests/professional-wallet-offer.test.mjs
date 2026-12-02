@@ -1,6 +1,7 @@
 // Flow contract: reuse shared synthetic fixtures. A signed profile proof is sent only to the
 // configured tenant. Optional reviewed configurations add only their exact ID to
-// the request. The tenant returns an offer under its own issuer URL.
+// the request. The tenant returns an offer under its own issuer URL. An external launch also
+// binds the selected authorization server, configuration and opaque issuer state.
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {randomBytes} from 'node:crypto'
@@ -92,4 +93,64 @@ test('requests a proof of age for the unlocked member without sending evidence o
     },
   })
   assert.deepEqual(offer, result)
+})
+
+test('prepares an authorization-code launch only for the pinned tenant, configuration and server', async t => {
+  const route = {tenantId: e.tenantId, jurisdiction: 'EU', sector: 'health-care'}
+  const profile = {clientId: e.resourceUuid, actorDid: `${e.didWeb}:employee`,
+    role: HealthcareActorRoles.GeneralistMedicalPractitioner}
+  const credentialConfigurationId = 'FixtureReview-Case_1'
+  const authorizationServerIssuer = e.httpsBaseUrl + '/authorization/realm'
+  const state = randomBytes(32).toString('base64url')
+  const requests = []
+  let signatures = 0
+  let reply
+  const server = createServer(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    requests.push({path: request.url, body: JSON.parse(body)})
+    response.writeHead(201, {'content-type': 'application/json'})
+    response.end(JSON.stringify(reply))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const gatewayBaseUrl = `http://127.0.0.1:${server.address().port}`
+  const walletPath = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/identity/openid/wallet`
+  const credentialIssuer = gatewayBaseUrl.replace('http:', 'https:') + walletPath
+  const credentialOffer = {credential_issuer: credentialIssuer,
+    credential_configuration_ids: [credentialConfigurationId], grants: {
+      authorization_code: {authorization_server: authorizationServerIssuer, issuer_state: state},
+    }}
+  const options = {gatewayBaseUrl, route, profile, credentialIssuer, credentialConfigurationId, authorizationServerIssuer,
+    allowLoopbackHttp: true,
+    signPresentation: async ({clientId, payload}) => {
+      signatures += 1
+      assert.equal(clientId, profile.clientId)
+      assert.equal(payload.aud, gatewayBaseUrl + walletPath + '/_authorize')
+      assert.equal(payload.vp.holder, profile.clientId)
+      return 'synthetic-profile-proof'
+    },
+  }
+  await assert.rejects(async () => sdk.prepareProfessionalWalletAuthorizationCodeOffer({...options,
+    authorizationServerIssuer: 'http://untrusted.invalid'}), /authorization server/iu)
+  assert.equal(signatures, 0)
+  reply = {credentialOffer}
+  const {launchUri} = await sdk.prepareProfessionalWalletAuthorizationCodeOffer(options)
+  const launch = new URL(launchUri)
+  assert.equal(launch.protocol, 'openid-credential-offer:')
+  assert.deepEqual([...launch.searchParams.keys()], ['credential_offer'])
+  assert.deepEqual(JSON.parse(launch.searchParams.get('credential_offer')), credentialOffer)
+  assert.deepEqual(requests, [{path: walletPath + '/_authorize', body: {client_id: profile.clientId, vp_token: 'synthetic-profile-proof',
+    credential_configuration_id: credentialConfigurationId, grant_type: 'authorization_code'}}])
+  for (const altered of [
+    {...credentialOffer, credential_issuer: e.httpsBaseUrl},
+    {...credentialOffer, credential_configuration_ids: [credentialConfigurationId, 'unapproved']},
+    {...credentialOffer, grants: {authorization_code: {authorization_server: credentialIssuer, issuer_state: state}}},
+    {...credentialOffer, grants: {authorization_code: {authorization_server: authorizationServerIssuer}}},
+    {...credentialOffer, grants: {...credentialOffer.grants, 'urn:ietf:params:oauth:grant-type:pre-authorized_code': {}}},
+  ]) {
+    reply = {credentialOffer: altered}
+    await assert.rejects(sdk.prepareProfessionalWalletAuthorizationCodeOffer(options), /credential offer/iu)
+  }
 })

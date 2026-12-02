@@ -457,3 +457,10 @@ Return `offerUri` and `transactionCode` only to the same authenticated
 account. Display the code separately from the offer link or QR. Keep the
 profile proof, private key, and issuer backend authentication in their
 respective custody boundaries.
+
+For authorization code, call `prepareProfessionalWalletAuthorizationCodeOffer`
+with the same registered profile inputs plus the exact reviewed
+`credentialConfigurationId` and configured `authorizationServerIssuer`.
+The SDK requests the authorization-code grant and validates the returned
+tenant, credential configuration, external server and opaque issuer state.
+Return only the resulting `launchUri` to the account that requested it.
