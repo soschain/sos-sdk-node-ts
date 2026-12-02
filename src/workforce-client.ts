@@ -5,7 +5,7 @@ import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {SchemaOrgPersonClaim as Person,SchemaOrgIndividualProductClaim as Product,SchemaOrgOfferClaim as Offer,SchemaOrgOrganizationClaim as Organization,SchemaOrgOrderClaim as Order} from 'antifraud-data-utils-ts/schema-org-claims'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import {readIsco08Code,findIsco08Occupation} from 'antifraud-data-utils-ts'
-import {GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
+import {GatewayRequestEntryTypes,GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
 import type {AppInfo,PollOptions,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {RegisteredProfileRecord} from 'sos-data-utils-ts/registered-profile-contract'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
@@ -39,6 +39,11 @@ const record=(value:unknown):Row|undefined=>value!==null&&typeof value==='object
 const text=(value:unknown):string=>typeof value==='string'?value.trim():''
 function claims(row:Row):Row{return record(record(record(row.resource)?.meta)?.claims)??{}}
 function requireText(value:unknown,error:string):string{const result=text(value);if(!result)throw new TypeError(error);return result}
+function normalizedEmployeeAlternateName(value: unknown): string | undefined {
+ if (typeof value !== 'string') return undefined
+ const normalized = value.normalize('NFC').trim()
+ return normalized.length > 80 || /[\p{Cc}\p{Bidi_Control}]/u.test(normalized) ? undefined : normalized
+}
 const workflowInvalid=()=>new TypeError('workforce_workflow_input_invalid')
 function workflowArray(value:unknown):asserts value is unknown[]{
  if(!Array.isArray(value)||Object.getPrototypeOf(value)!==Array.prototype)throw workflowInvalid()
@@ -263,6 +268,60 @@ export class WorkforceClient{
   const prefix='/host/cds-'+encodeURIComponent(this.hostRegistry.jurisdiction)+'/v1/'+encodeURIComponent(this.hostRegistry.hostNetwork)+'/registry/org.schema'
   return {configuration:this.hostRegistry,transport:this.hostTransport,prefix}
  }
+ /** Reads the presentation name resolved from the signed employee actor. */
+ async readOwnEmployeeAlternateName(pollOptions?: PollOptions) {
+  return this.ownEmployeeAlternateName('GET', undefined, pollOptions)
+ }
+
+ /** Writes only the presentation name and independently confirms the stored value. */
+ async updateOwnEmployeeAlternateName(alternateName: string, pollOptions?: PollOptions) {
+  const normalized = normalizedEmployeeAlternateName(alternateName)
+  if (normalized === undefined) throw new TypeError('workforce_employee_alternate_name_invalid')
+
+  const written = await this.ownEmployeeAlternateName('PATCH', normalized, pollOptions)
+  if (written.alternateName !== normalized) throw new Error('workforce_employee_alternate_name_receipt_invalid')
+  const confirmed = await this.readOwnEmployeeAlternateName(pollOptions)
+  if (confirmed.employeeResourceId !== written.employeeResourceId || confirmed.alternateName !== normalized) {
+   throw new Error('workforce_employee_alternate_name_readback_invalid')
+  }
+  return confirmed
+ }
+
+ private async ownEmployeeAlternateName(method: 'GET' | 'PATCH', alternateName?: string, pollOptions?: PollOptions) {
+  if (this.options.transportProfile !== 'registered-didcomm-encrypted') {
+   throw new Error('workforce_registered_employee_transport_required')
+  }
+  const tenantIssuer = requireText(this.options.tenantIssuer, 'workforce_tenant_issuer_required')
+  const thread = randomUUID()
+  const entry = {
+   type: GatewayRequestEntryTypes.EmployeeForm,
+   request: { method },
+   resource: {
+    resourceType: 'Employee',
+    ...(method === 'PATCH' ? { meta: { claims: { [Person.AlternateName]: alternateName } } } : {}),
+   },
+  }
+  const message = this.message({ resourceType: 'Bundle', type: 'batch', data: [entry] }, thread, true)
+  const result = await this.transport.exchange(this.prefix + '/entity/org.schema/Employee/_batch', message, tenantIssuer, pollOptions)
+  const bundle = record(record(result.poll.body)?.body)
+  const rows = bundle?.data
+  const row = Array.isArray(rows) && rows.length === 1 ? record(rows[0]) : undefined
+  const resource = record(row?.resource)
+  const metadata = record(resource?.meta)
+  const storedClaims = record(metadata?.claims)
+  const storedName = storedClaims?.[Person.AlternateName]
+  const employeeResourceId = resource?.id
+  if (bundle?.resourceType !== 'Bundle' || bundle.type !== 'batch-response'
+   || row?.type !== GatewayRequestEntryTypes.EmployeeForm || record(row.response)?.status !== '200'
+   || resource?.type !== 'Person' || typeof employeeResourceId !== 'string' || !normalizeUuid(employeeResourceId)
+   || Object.keys(resource).length !== 3 || !metadata || Object.keys(metadata).length !== 1
+   || !storedClaims || Object.keys(storedClaims).length !== 1 || typeof storedName !== 'string'
+   || normalizedEmployeeAlternateName(storedName) !== storedName) {
+   throw new Error('workforce_employee_alternate_name_receipt_invalid')
+  }
+  return { employeeResourceId, alternateName: storedName }
+ }
+
  /** Fixed workflow Group/Consent routes; host and GW retain all assignment/admission policy. */
  async submitWorkflowAccess(input:Readonly<{resourceType:'Group'|'Consent';entries:readonly OrganizationWorkflowFlatEntry[];operationId:string}>,pollOptions?:PollOptions){
   const identity=this.controller(),resourceType=input.resourceType,operationId=input.operationId

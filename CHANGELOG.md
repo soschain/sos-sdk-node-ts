@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Read and update the signed employee’s own presentation name through the
+  registered workforce client. Confirm writes with an independent read and
+  accept only the alternate-name receipt.
+
 ## 0.7.2 - 2026-11-25
 
 - Withdraw one offering and retrieve its retained versions from an open,
