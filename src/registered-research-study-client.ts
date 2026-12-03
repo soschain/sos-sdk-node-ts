@@ -5,8 +5,12 @@ import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, Health
 import { buildFhirParametersResourceFromSearchParams } from 'fhir-data-utils-ts/fhir-parameters'
 import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
+import { buildScopeSmartCompositionAccess } from 'sos-data-utils-ts/consent-smart-scopes'
+import { HealthcareCoreSections } from 'sos-data-utils-ts/healthcare-sections'
+import type { IncidentDeviceRead } from 'sos-data-utils-ts/incident-device-observation'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
 import { buildResearchStudyProfessionalSmartRequest } from 'sos-sdk-core-ts/research-study'
+import { createIncidentDeviceClient } from 'sos-sdk-core-ts/incident-device-client'
 import type { RegisteredSmartTokenAlgorithm } from './registered-did-keys.js'
 import { RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 import type { openServerProfileCustodyKeys } from './server-profile-custody-keys.js'
@@ -31,6 +35,7 @@ type Options = Readonly<{
 }> & Pick<Custody, 'signClientAssertion' | 'signIdentityPresentationJws'>
 
 const invalidGrant = () => new Error('registered_research_study_grant_invalid')
+const invalidIncidentGrant = () => new Error('registered_incident_device_grant_invalid')
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const cryptography = new CryptographyService({
@@ -42,7 +47,7 @@ export class RegisteredResearchStudyGatewayError extends Error {
   constructor(readonly status: number) { super(`registered_research_study_gateway_failed:${status}`) }
 }
 
-/** Requests one study grant through already opened registered employee custody. */
+/** Performs scope-pinned exchanges through already opened registered employee custody. */
 export class RegisteredResearchStudyClient {
   private readonly baseUrl: string
   private readonly tenantPath: string
@@ -96,6 +101,39 @@ export class RegisteredResearchStudyClient {
   async requestStudyAccess(studyId: string, pollOptions?: PollOptions) {
     const { purpose, scopes: [scope] } = buildResearchStudyProfessionalSmartRequest(studyId)
     const reference = `ResearchStudy/${studyId.trim()}`
+    const { token, claims } = await this.requestGrant({ purpose, scope, reference, invalid: invalidGrant }, pollOptions)
+    if (claims.study !== reference) throw invalidGrant()
+    return { status: 'fetched' as const, accessToken: token, studyReference: reference, scope }
+  }
+
+  /** The Gateway checks the incident and its current sharing revision for every reading. */
+  async readIncidentHeartRate(input: IncidentDeviceRead, signal?: AbortSignal) {
+    if (this.options.ctx.sector !== 'health-care' || !/^did:web:[^\s/?#]{1,1015}$/u.test(input.subjectDid)
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u.test(input.incidentId)) throw invalidIncidentGrant()
+    const { subjectDid, incidentId } = input
+    const scope = buildScopeSmartCompositionAccess({
+      subjectDid, sections: [HealthcareCoreSections.VitalSigns.attributeValue], accessVerb: 'r',
+    })
+    const { token, claims } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidIncidentGrant,
+    })
+    if (claims.ledger_verified !== true || !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
+      || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidIncidentGrant()
+
+    const fetchImpl = this.options.fetchImpl ?? fetch
+    const client = createIncidentDeviceClient(this.options.ctx, (path, body, requestSignal) =>
+      fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body), redirect: 'error', cache: 'no-store', signal: requestSignal,
+      }))
+    return client.latest({ subjectDid, incidentId }, signal)
+  }
+
+  private async requestGrant(input: Readonly<{
+    purpose: string; scope: string; reference: string; invalid(): Error;
+  }>, pollOptions?: PollOptions) {
+    const { purpose, scope, reference, invalid } = input
     const { actorDid, clientId, providerDid, role } = this.options
     const issuedAt = this.now()
     const thid = randomUUID()
@@ -117,18 +155,18 @@ export class RegisteredResearchStudyClient {
     const body = object(envelope?.body)
     const token = body?.access_token
     if (envelope?.jti !== thid || typeof token !== 'string' || body?.token_type !== 'Bearer'
-      || body.subject !== reference || body.scope !== scope) throw invalidGrant()
+      || body.subject !== reference || body.scope !== scope) throw invalid()
     const { algorithm, resolveSigningJwk } = this.options.smartTokenVerification
     const key = await resolveSigningJwk(providerDid)
-    if (!('alg' in key) || key.alg !== algorithm) throw invalidGrant()
+    if (!('alg' in key) || key.alg !== algorithm) throw invalid()
     const now = this.now()
     const claims = await verifyPinnedJwt(token, { keys: [key] }, providerDid, now, { audience: providerDid, cryptography })
     if (claims.aud !== providerDid || claims.sub !== actorDid || claims.client_id !== clientId
-      || claims.purpose !== purpose || claims.scope !== scope || claims.study !== reference
+      || claims.purpose !== purpose || claims.scope !== scope
       || typeof claims.jti !== 'string' || !claims.jti || typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat)
       || claims.iat < issuedAt - 60 || typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp)
-      || claims.exp > claims.iat + 300) throw invalidGrant()
-    return { status: 'fetched' as const, accessToken: token, studyReference: reference, scope }
+      || claims.exp > claims.iat + 300) throw invalid()
+    return { token, claims }
   }
 
   private now() {

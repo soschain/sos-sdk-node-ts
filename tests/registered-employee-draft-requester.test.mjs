@@ -51,12 +51,16 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
   smartTokenVerification:{algorithm:'ES384',resolveSigningJwk:async()=>{throw new Error('no_token_expected')}},
  }),fetchImpl:async()=>{fetches++;throw new Error('revoked_session_must_not_contact_gateway')}}
  const opened=await api.openRegisteredEmployeeResearchStudy(options,{...s.input,idToken:'synthetic-firebase-token'})
+ const responder=await api.openRegisteredEmployeeIncidentDevice(options,{...s.input,idToken:'synthetic-firebase-token'})
  assert.deepEqual(opened.profile,{actorDid:s.profile.actorDid,routeContext})
  assert.equal(opened.invitationRecipient(),`PractitionerRole/${safe.resourceUuid}`)
  assert.equal(JSON.stringify(opened).includes(seed),false)
  await s.vault.delete(collections.walletSessions,s.session.id)
  await assert.rejects(opened.requestStudyAccess(safe.resourceUuid),api.RegisteredEmployeeDraftRequesterDeniedError)
  await assert.rejects(opened.readStudyInvitationCommunications(),api.RegisteredEmployeeDraftRequesterDeniedError)
+ await assert.rejects(responder.readIncidentHeartRate({
+  subjectDid:`${safe.didWeb}:individual:sample-patient`,incidentId:'synthetic-incident',
+ }),api.RegisteredEmployeeDraftRequesterDeniedError)
  assert.equal(fetches,0)
 })
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{
