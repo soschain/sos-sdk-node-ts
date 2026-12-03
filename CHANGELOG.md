@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Project a trusted emergency intake through current registered clinical
+  custody. Confirm the independent Gateway writes before projecting its
+  triage Task into the responder queue.
+- Let an unlocked, registered employee read the current incident heart rate
+  with a verified, subject-pinned SMART consent and current Gateway grant.
+- Resolve a signed printed human card through its bound index before selecting
+  the SMART subject.
+
 - Read the latest heart-rate observation for an authorized patient and linked
   device from a configured FHIR R4 custodian. Preserve the device, subject,
   observation identifier and sample time in canonical flat claims.

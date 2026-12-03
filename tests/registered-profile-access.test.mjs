@@ -6,6 +6,8 @@ import test from 'node:test'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildIndividualMemberIdentityVpPayload,getMatchingIndividualMemberCredentialFromVpToken} from 'sos-data-utils-ts/individual-smart'
 import {IndividualMemberRelationshipCodes} from 'sos-data-utils-ts/individual-access-role-profile'
+import {computeDammCheckDigit} from 'sos-data-utils-ts/subject-card-checksum'
+import {buildPrintedHumanCardDidWeb} from 'sos-data-utils-ts/printed-card-identity'
 import {buildMemberDidWeb} from 'sos-data-utils-ts/activation-policy'
 import {openServerProfileCustodyKeys} from '../dist/server-profile-custody-keys.js'
 import {CryptographyService} from 'antifraud-data-utils-ts/cryptography'
@@ -26,6 +28,11 @@ const profiles='synthetic_access_profiles',sessions='synthetic_access_sessions',
 const providerDid=safe.didWeb,actorDid=`${safe.didWeb}:actor:synthetic-controller`,clientId='synthetic-access-client'
 const route={tenantId:safe.tenantId,jurisdiction:safe.countryIso2,sector:'health-tech'}
 const binding={ownerId:'synthetic-access-owner',profileId:seed.walletKeyDerivationId,actorDid,providerDid,routeContext:route}
+const printedCardPayload=safe.subjectCardProviders.providerCode9+'00000000000'
+const printedAlias=buildPrintedHumanCardDidWeb({
+ profile:'uhc-personal-v1',host:new URL(safe.httpsBaseUrl).hostname,
+ cardNumber21:printedCardPayload+computeDammCheckDigit(printedCardPayload),
+})
 const alias=`${providerDid}:card:synthetic-dependent`
 const uuidBytes=Uint8Array.from(safe.resourceUuid.replaceAll('-','').match(/../gu),pair=>Number.parseInt(pair,16))
 const patient=`${providerDid}:individual:multibase:${encodeMultibaseSha3(uuidBytes,384)}`
@@ -154,6 +161,10 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
    assert.equal(job.message.aud,providerDid)
    assert.equal(job.message.body.data[0].resource.meta.claims['org.schema.Organization.owner.email'],safe.firstContactEmail)
    const owned={resource:{resourceType:'Organization',id:safe.resourceUuid,meta:{claims:{'org.schema.Organization.sameAs':alias,'org.schema.Organization.did':patient,'org.schema.Organization.owner.email':safe.firstContactEmail,'org.schema.Organization.owner.identifier.value':`urn:uuid:${safe.resourceUuid}`,'org.schema.Organization.member.role':member?memberRelationship:'RESPRSN'}}}}
+   if(fault==='printed-card'||fault==='foreign-printed-card'){
+    owned.resource.meta.claims['org.schema.Organization.sameAs']=printedAlias
+    if(fault==='foreign-printed-card')owned.resource.meta.claims['org.schema.Organization.did']=patient.replace(providerDid,`${providerDid}:foreign`)
+   }
    const entries=[owned]
    if(fault==='ambiguous-directory'||fault==='repeated-directory'){
     const repeated=structuredClone(owned)
@@ -292,6 +303,18 @@ test('drives unlock, registered encrypted discovery, exact-key SMART selection a
  const reset=await f.vault.get(sessions,f.sessionId)
  assert.equal(reset.sealedAccessToken,undefined);assert.equal(reset.subjectDid,undefined);assert.deepEqual(reset.scopes,[])
  assert.equal(f.state.requests.some(item=>item.path.includes('/Device/')||item.path.includes('/_exchange')),false)
+})
+
+test('opens a signed printed human card using the index provider canonical binding',async t=>{
+ const f=await begin(t)
+ const input={...request(f.sessionId),verifiedContact:{email:safe.firstContactEmail}}
+ f.state.setFault('printed-card')
+ const directory=await f.access.refreshAuthorizedSubjects(input)
+ assert.deepEqual(directory.subjects.map(subject=>subject.subjectDid),[printedAlias])
+ const selected=await f.access.selectAuthorizedSubject({...input,subjectDid:printedAlias,scopes:[buildScopeSmartCompositionAccess({subjectDid:printedAlias,accessVerb:'rs'})]})
+ assert.equal(selected.subjectDid,patient)
+ f.state.setFault('foreign-printed-card')
+ await assert.rejects(f.access.refreshAuthorizedSubjects(input),/canonical_binding_invalid/)
 })
 
 test('directory discovery grants no clinical token and a foreign selection is denied before HTTP',async t=>{

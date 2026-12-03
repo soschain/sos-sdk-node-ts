@@ -1,9 +1,11 @@
-// Flow contract: the registered member signs a pinned-study SMART request and accepts only a verified grant for that member, device and study.
+// Flow contract: registered employee custody signs a scope-pinned SMART request and accepts only the verified grant for that employee, device and target.
 import assert from 'node:assert/strict'
 import {createPublicKey,generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto'
 import test from 'node:test'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
+import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
+import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
 import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes} from 'fhir-data-utils-ts'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from '../dist/registered-gateway-transport.js'
@@ -13,6 +15,7 @@ import * as sdk from '../dist/index.js'
 test('signs a registered employee presentation and rejects a token for another study',async()=>{
  const providerDid=safe.didWeb,actorDid=`${providerDid}:employee:researcher`,clientId='registered-research-client'
  const ctx={tenantId:safe.tenantId,jurisdiction:'ES-MD',sector:'health-research'}
+ const incidentContext={...ctx,sector:'health-care'}
  const studyId=safe.resourceUuid,reference=`ResearchStudy/${studyId}`,scope=`organization/ResearchSubject.crus?study=${reference}`
  const now=1794614400,packets=[],directoryRequests=[]
  const memberContext={profile:{profileId:'research-member'},runtime:{runtimeId:'research-member-runtime',runtimeType:'backend-service'}}
@@ -40,29 +43,43 @@ test('signs a registered employee presentation and rejects a token for another s
   return `${input}.${sign('sha384',Buffer.from(input),{key:keys.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')}`
  }
  let foreign=false
- const client=new sdk.RegisteredResearchStudyClient({
+ let permitIncidentToken=true
+ const subjectDid=`${providerDid}:individual:sample-patient`
+ const incidentId='synthetic-incident'
+ const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
+ const incidentReads=[]
+ const options={
   baseUrl:'https://example.invalid',ctx,actorDid,clientId,providerDid,role:HealthcareActorRoles.Dentist,bearerToken:'verified-oidc-token',
   signClientAssertion:memberCustody.signClientAssertion,signIdentityPresentationJws:memberCustody.signIdentityPresentationJws,
   secureTransportAdapter,
   smartTokenVerification:{algorithm:'ES384',resolveSigningJwk:async did=>{assert.equal(did,providerDid);return signingJwk}},now:()=>new Date(now*1000),
   fetchImpl:async (url,init)=>{
-   const message=(await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'),{context:gatewayContext})).content
    const path=new URL(url).pathname
+   if(path.endsWith('/Observation/_incident-latest')){
+    incidentReads.push({path,authorization:new Headers(init.headers).get('authorization'),body:JSON.parse(init.body)})
+    return new Response(null,{status:204})
+   }
+   const message=(await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'),{context:gatewayContext})).content
    if(path.includes('/_search')){
     if(message.body){directoryRequests.push({path,body:message.body});return new Response('{}',{status:202})}
     const response=await gateway.packForRecipientWithContext({thid:message.thid,iss:providerDid,aud:actorDid,body:{data:[]}},actorDid,{context:gatewayContext})
     return Response.json({response})
    }
-   assert.equal(path,`/${ctx.tenantId}/cds-${ctx.jurisdiction}/v1/${ctx.sector}/identity/openid/smart/${message.body?'token':'token-response'}`)
+   const incident=path.includes('/health-care/')
+   const requestedRoute=incident?incidentContext:ctx
+   assert.equal(path,`/${requestedRoute.tenantId}/cds-${requestedRoute.jurisdiction}/v1/${requestedRoute.sector}/identity/openid/smart/${message.body?'token':'token-response'}`)
    if(message.body){packets.push(message);return new Response('{}',{status:202})}
-   const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope,study:foreign?'ResearchStudy/other':reference,
-    purpose:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'study-token'})
+   const targetScope=incident?incidentScope:scope
+   const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
+    ...(incident?{ledger_verified:permitIncidentToken,consent_ids:[safe.resourceUuid]}:{study:foreign?'ResearchStudy/other':reference}),
+    purpose:incident?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
    const response=await gateway.packForRecipientWithContext({jti:message.thid,thid:message.thid,iss:providerDid,aud:actorDid,body:{
-    access_token,token_type:'Bearer',subject:reference,scope,
+    access_token,token_type:'Bearer',subject:incident?subjectDid:reference,scope:targetScope,
    }},actorDid,{context:gatewayContext})
    return Response.json({response})
   },
- })
+ }
+ const client=new sdk.RegisteredResearchStudyClient(options)
  const result=await client.requestStudyAccess(studyId)
  assert.equal(result.status,'fetched')
  assert.equal(packets[0].body.scope,scope)
@@ -88,4 +105,15 @@ test('signs a registered employee presentation and rejects a token for another s
   {name:'recipient',valueString:party},
  ])
  assert.deepEqual(directoryRequests[1].body.data[0].resource.meta.claims,{'ResearchStudy.party':[party]})
+
+ const responder=new sdk.RegisteredResearchStudyClient({...options,ctx:incidentContext})
+ assert.equal(await responder.readIncidentHeartRate({subjectDid,incidentId}),undefined)
+ assert.equal(packets.at(-1).body.scope,incidentScope)
+ assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.Treatment)
+ assert.equal(incidentReads.length,1)
+ assert.match(incidentReads[0].authorization,/^Bearer [^\s]+$/u)
+ assert.deepEqual(incidentReads[0].body,{subjectDid,incidentId})
+ permitIncidentToken=false
+ await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),/registered_incident_device_grant_invalid/u)
+ assert.equal(incidentReads.length,1)
 })

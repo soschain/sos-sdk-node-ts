@@ -7,6 +7,7 @@ import {PROFILE_SECRET_ENVELOPE_VERSION} from 'sos-data-utils-ts/server-profile-
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import type {AppInfo,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
+import type {IncidentDeviceRead} from 'sos-data-utils-ts/incident-device-observation'
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
 import {employeeActivationGrantMatchesContact} from './employee-activation-grant.js'
@@ -62,7 +63,7 @@ export async function resolveRegisteredEmployeeDraftRequester(options:Registered
  return (await resolveCustody(options,input)).identity
 }
 
-type ResearchStudyOptions=RegisteredEmployeeDraftRequesterOptions&Readonly<{
+type RegisteredEmployeeGatewayOptions=RegisteredEmployeeDraftRequesterOptions&Readonly<{
  resolveGateway(providerDid:string,route:RouteContext):Readonly<{
   resolveRecipientJwk(did:string):Promise<Readonly<Record<string,unknown>>>
   resolveGatewaySigningJwk(did:string):Promise<PublicJwk>
@@ -72,8 +73,9 @@ type ResearchStudyOptions=RegisteredEmployeeDraftRequesterOptions&Readonly<{
  fetchImpl?:typeof fetch
 }>
 
-/** Reuses the admitted employee's exact PIN-bound custody and rechecks it before returning a study grant. */
-export async function openRegisteredEmployeeResearchStudy(options:ResearchStudyOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>){
+async function openRegisteredEmployeeGateway(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+){
  const {idToken,...profileInput}=input
  const {identity,custody,walletKeyDerivationId,seed,publicJwks,check,clinicalCreatorBinding}=await resolveCustody(options,profileInput)
  const {actorDid,providerDid,routeContext,clientId,recordedRole}=identity
@@ -86,6 +88,12 @@ export async function openRegisteredEmployeeResearchStudy(options:ResearchStudyO
  const client=new RegisteredResearchStudyClient({baseUrl:options.gatewayBaseUrl,ctx:routeContext,actorDid,providerDid,clientId,
   role:recordedRole,bearerToken:idToken,secureTransportAdapter,smartTokenVerification:gateway.smartTokenVerification,appInfo:gateway.appInfo,
   signClientAssertion:custody.signClientAssertion,signIdentityPresentationJws:custody.signIdentityPresentationJws,now:options.now,fetchImpl:options.fetchImpl})
+ return {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check}
+}
+
+/** Reuses the admitted employee's exact PIN-bound custody and rechecks it before returning a study grant. */
+export async function openRegisteredEmployeeResearchStudy(options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>){
+ const {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check}=await openRegisteredEmployeeGateway(options,input)
  const recipient=()=>{
   try{
    const binding=own(clinicalCreatorBinding)
@@ -99,6 +107,16 @@ export async function openRegisteredEmployeeResearchStudy(options:ResearchStudyO
   readStudyInvitationCommunications:()=>check(()=>client.readStudyInvitationCommunications(recipient())),
   readInvitedResearchStudies:()=>check(()=>client.readInvitedResearchStudies(recipient())),
   requestStudyAccess:(studyId:string)=>check(()=>client.requestStudyAccess(studyId)),
+ })
+}
+
+/** The current registered employee session remains bound before and after each incident read. */
+export async function openRegisteredEmployeeIncidentDevice(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+){
+ const {client,check}=await openRegisteredEmployeeGateway(options,input)
+ return Object.freeze({
+  readIncidentHeartRate: (request:IncidentDeviceRead, signal?:AbortSignal) => check(() => client.readIncidentHeartRate(request, signal)),
  })
 }
 
