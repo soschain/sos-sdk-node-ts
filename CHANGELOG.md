@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.4 - 2026-12-03
+
 - Project a trusted emergency intake through current registered clinical
   custody. Confirm the independent Gateway writes before projecting its
   triage Task into the responder queue.
