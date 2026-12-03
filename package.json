@@ -108,6 +108,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./linked-device-heart-rate": {
+      "types": "./dist/linked-device-heart-rate.d.ts",
+      "default": "./dist/linked-device-heart-rate.js"
+    },
     "./emergency-dispatch": {
       "types": "./dist/emergency-dispatch.d.ts",
       "default": "./dist/emergency-dispatch.js"

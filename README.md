@@ -28,6 +28,33 @@ begins only after exact registry packages are installed and verified.
 
 Product-neutral Node adapters for trusted SOSCHAIN runtimes.
 
+### Linked-device heart rate
+
+Use this Node adapter after the server resolves the registered FHIR R4
+custodian and verifies the current read grant for the assigned responder,
+incident, patient and linked device. Use the custodian-specific access token
+and its own Patient and Device IDs. Keep those inputs on the server.
+
+```ts
+import { LinkedDeviceHeartRateSource } from 'sos-sdk-node-ts/linked-device-heart-rate'
+
+const source = new LinkedDeviceHeartRateSource({ fhirBaseUrl: configuredCustodianBaseUrl })
+const sample = await source.readLatest({
+  accessToken: verifiedGrant.custodianAccessToken,
+  patientId: linkedDevice.custodianPatientId,
+  deviceId: linkedDevice.custodianDeviceId,
+  measuredSince: verifiedGrant.earliestAllowedMeasurement,
+})
+```
+
+The adapter requests one latest heart-rate Observation within the allowed
+time window and returns its canonical claims graph. An empty result or an
+Observation with an absent value returns `undefined`. The adapter rejects
+foreign patient or device references, invalid measurements and redirects.
+Each call needs current authorisation from the caller. The caller uses the
+sample time when deciding whether to show the value as current or delayed.
+[FHIR R4 Observation](https://hl7.org/fhir/R4/observation.html).
+
 Individual registration, verified encrypted responses and recovery of existing
 registered communication keys are documented in
 [`docs/INDIVIDUAL_REGISTRATION.md`](docs/INDIVIDUAL_REGISTRATION.md).

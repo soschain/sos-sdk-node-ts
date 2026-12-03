@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read the latest heart-rate observation for an authorized patient and linked
+  device from a configured FHIR R4 custodian. Preserve the device, subject,
+  observation identifier and sample time in canonical flat claims.
+
 - Start and check reviewed professional wallet presentations using a fresh
   registered-profile proof and a pinned verifier request origin.
 
