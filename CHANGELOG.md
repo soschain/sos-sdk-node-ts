@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open exact patient medical-device permissions from the registered employee's custody. Bind listing, association and disassociation to the provider's verified SMART grant and the current employee profile.
+
 ## 0.7.4 - 2026-12-03
 
 - Project a trusted emergency intake through current registered clinical

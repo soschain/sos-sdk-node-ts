@@ -44,6 +44,7 @@ test('signs a registered employee presentation and rejects a token for another s
  }
  let foreign=false
  let permitIncidentToken=true
+ let deviceEmergency=false
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
@@ -65,16 +66,21 @@ test('signs a registered employee presentation and rejects a token for another s
     const response=await gateway.packForRecipientWithContext({thid:message.thid,iss:providerDid,aud:actorDid,body:{data:[]}},actorDid,{context:gatewayContext})
     return Response.json({response})
    }
-   const incident=path.includes('/health-care/')
-   const requestedRoute=incident?incidentContext:ctx
+   const clinical=path.includes('/health-care/')||path.includes('/animal-care/')
+   const requestedRoute=clinical?{...incidentContext,sector:path.includes('/animal-care/')?'animal-care':'health-care'}:ctx
    assert.equal(path,`/${requestedRoute.tenantId}/cds-${requestedRoute.jurisdiction}/v1/${requestedRoute.sector}/identity/openid/smart/${message.body?'token':'token-response'}`)
    if(message.body){packets.push(message);return new Response('{}',{status:202})}
-   const targetScope=incident?incidentScope:scope
+   const requested=packets.find(packet=>packet.thid===message.thid).body
+   const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
+   const targetScope=clinical?requested.scope:scope
+   const target=clinical ? new URLSearchParams(requested.scope.split('?')[1]).get('subject') : reference
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
-    ...(incident?{ledger_verified:permitIncidentToken,consent_ids:[safe.resourceUuid]}:{study:foreign?'ResearchStudy/other':reference}),
-    purpose:incident?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
+    ...(clinical?{ledger_verified:permitIncidentToken,consent_ids:[safe.resourceUuid],
+     acr:requested.acr_values,vp_token:requested.vp_token,...(device&&deviceEmergency?{emergency:true}:{})}
+     :{study:foreign?'ResearchStudy/other':reference}),
+    purpose:clinical?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
    const response=await gateway.packForRecipientWithContext({jti:message.thid,thid:message.thid,iss:providerDid,aud:actorDid,body:{
-    access_token,token_type:'Bearer',subject:incident?subjectDid:reference,scope:targetScope,
+    access_token,token_type:'Bearer',subject:target,scope:targetScope,
    }},actorDid,{context:gatewayContext})
    return Response.json({response})
   },
@@ -116,4 +122,24 @@ test('signs a registered employee presentation and rejects a token for another s
  permitIncidentToken=false
  await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),/registered_incident_device_grant_invalid/u)
  assert.equal(incidentReads.length,1)
+
+ permitIncidentToken=true
+ const patientDid=`${providerDid}:individual:multibase:example-device-patient`
+ const section=HealthcareCoreSections.MedicalDevices.attributeValue
+ for(const sector of ['health-care','animal-care']){
+  const clinicalClient=new sdk.RegisteredResearchStudyClient({...options,ctx:{...ctx,sector}})
+  for(const [operation,verb] of [['list','r'],['associate','c'],['disassociate','u']]){
+   const result=await clinicalClient.requestPatientDeviceAccess(patientDid,operation)
+   const expected=`organization/Composition.${verb}?${new URLSearchParams({subject:patientDid,section})}`
+   assert.equal(packets.at(-1).body.scope,expected)
+   assert.equal(result.scope,expected)
+   assert.equal(result.subjectDid,patientDid)
+   assert.match(result.accessToken,/^[^\s]+\.[^\s]+\.[^\s]+$/u)
+  }
+ }
+ const requests=packets.length
+ await assert.rejects(responder.requestPatientDeviceAccess(`did:web:foreign.example:individual:multibase:example-patient`,'list'),/patient_device/u)
+ assert.equal(packets.length,requests)
+ deviceEmergency=true
+ await assert.rejects(responder.requestPatientDeviceAccess(patientDid,'associate'),/patient_device/u)
 })

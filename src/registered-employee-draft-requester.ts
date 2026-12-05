@@ -4,9 +4,10 @@ import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb,normalizeActorConta
 import type {RegisteredEmployeeDraftRequester} from 'sos-data-utils-ts/registered-employee-draft-requester-contract'
 import {EmployeeActivationGrantVersions} from 'sos-data-utils-ts/employee-routing'
 import {PROFILE_SECRET_ENVELOPE_VERSION} from 'sos-data-utils-ts/server-profile-secret-contract'
+import {createHostedDidWeb} from 'sos-data-utils-ts/hosted-did'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
-import type {AppInfo,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
+import type {AppInfo,PollOptions,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {IncidentDeviceRead} from 'sos-data-utils-ts/incident-device-observation'
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
@@ -14,7 +15,7 @@ import {employeeActivationGrantMatchesContact} from './employee-activation-grant
 import {openServerProfileCustodyKeys} from './server-profile-custody-keys.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
-import {RegisteredResearchStudyClient} from './registered-research-study-client.js'
+import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation} from './registered-research-study-client.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {own,text,pick,fingerprint,revision,profileFields,sessionFields,StoredProfileStateInvalidError} from './stored-profile-state.js'
@@ -75,10 +76,12 @@ type RegisteredEmployeeGatewayOptions=RegisteredEmployeeDraftRequesterOptions&Re
 
 async function openRegisteredEmployeeGateway(
  options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+ target?: Readonly<{providerDid:string;routeContext:RouteContext}>,
 ){
  const {idToken,...profileInput}=input
  const {identity,custody,walletKeyDerivationId,seed,publicJwks,check,clinicalCreatorBinding}=await resolveCustody(options,profileInput)
- const {actorDid,providerDid,routeContext,clientId,recordedRole}=identity
+ const {actorDid,clientId,recordedRole}=identity
+ const {providerDid,routeContext}=target??identity
  const gateway=options.resolveGateway(providerDid,routeContext)
  const {wallet,context}=await openRegisteredCommunicationWallet({walletKeyDerivationId,unlockedWalletSeed:seed,
   registeredPublicJwks:publicJwks,resolveRecipientJwk:gateway.resolveRecipientJwk})
@@ -117,6 +120,27 @@ export async function openRegisteredEmployeeIncidentDevice(
  const {client,check}=await openRegisteredEmployeeGateway(options,input)
  return Object.freeze({
   readIncidentHeartRate: (request:IncidentDeviceRead, signal?:AbortSignal) => check(() => client.readIncidentHeartRate(request, signal)),
+ })
+}
+
+/** Uses the indexed patient's exact provider on the configured enrollment host. */
+export async function openRegisteredEmployeePatientDeviceAccess(
+ options: RegisteredEmployeeGatewayOptions,
+ input: RegisteredEmployeeDraftRequesterInput & Readonly<{idToken:string}>,
+ patientDid: string,
+) {
+ const subjectDid=text(patientDid,1024),authority=text(options.hostAuthorityDid)
+ namespace(subjectDid,authority)
+ const [tenantId,coverage,version,sector,individual,identifierType,secureId,extra]=subjectDid.slice(authority.length+1).split(':')
+ if(!tenantId||!coverage?.startsWith('cds-')||!sector||version!=='v1'||individual!=='individual'
+  ||identifierType!=='multibase'||!secureId||extra!==undefined)throw denied()
+ const routeContext={tenantId,jurisdiction:coverage.slice('cds-'.length),sector}
+ const providerDid=createHostedDidWeb(authority,tenantId,{version,jurisdiction:routeContext.jurisdiction,sector})
+ const {client,check}=await openRegisteredEmployeeGateway(options,input,{providerDid,routeContext})
+ return Object.freeze({
+  routeContext:Object.freeze({...routeContext}),
+  requestAccess: (operation:PatientDeviceAccessOperation,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceAccess(subjectDid,operation,pollOptions)),
  })
 }
 

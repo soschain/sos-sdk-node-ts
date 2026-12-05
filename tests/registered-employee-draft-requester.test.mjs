@@ -52,6 +52,18 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
  }),fetchImpl:async()=>{fetches++;throw new Error('revoked_session_must_not_contact_gateway')}}
  const opened=await api.openRegisteredEmployeeResearchStudy(options,{...s.input,idToken:'synthetic-firebase-token'})
  const responder=await api.openRegisteredEmployeeIncidentDevice(options,{...s.input,idToken:'synthetic-firebase-token'})
+ const targetContext={tenantId:`${safe.tenantId}-patient-index`,jurisdiction:'CA-BC',sector:'animal-index'}
+ const patientProvider=`${hostAuthorityDid}:${targetContext.tenantId}:cds-${targetContext.jurisdiction}:v1:${targetContext.sector}`
+ const patientDid=`${patientProvider}:individual:multibase:synthetic-animal-patient`
+ const employee={...s.input,idToken:'synthetic-firebase-token'}
+ const patientAccess=await api.openRegisteredEmployeePatientDeviceAccess({...options,resolveGateway:(did,route)=>{
+  assert.equal(did,patientProvider)
+  assert.deepEqual(route,targetContext)
+  return options.resolveGateway()
+ }},employee,patientDid)
+ assert.deepEqual(patientAccess.routeContext,targetContext)
+ await assert.rejects(api.openRegisteredEmployeePatientDeviceAccess(options,employee,
+  'did:web:unconfigured.example:tenant:cds-CA-BC:v1:animal-index:individual:multibase:synthetic'))
  assert.deepEqual(opened.profile,{actorDid:s.profile.actorDid,routeContext})
  assert.equal(opened.invitationRecipient(),`PractitionerRole/${safe.resourceUuid}`)
  assert.equal(JSON.stringify(opened).includes(seed),false)
@@ -61,6 +73,7 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
  await assert.rejects(responder.readIncidentHeartRate({
   subjectDid:`${safe.didWeb}:individual:sample-patient`,incidentId:'synthetic-incident',
  }),api.RegisteredEmployeeDraftRequesterDeniedError)
+ await assert.rejects(patientAccess.requestAccess('associate'),api.RegisteredEmployeeDraftRequesterDeniedError)
  assert.equal(fetches,0)
 })
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{

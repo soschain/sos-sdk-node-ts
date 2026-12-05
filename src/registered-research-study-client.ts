@@ -36,6 +36,10 @@ type Options = Readonly<{
 
 const invalidGrant = () => new Error('registered_research_study_grant_invalid')
 const invalidIncidentGrant = () => new Error('registered_incident_device_grant_invalid')
+const invalidPatientDeviceGrant = () => new Error('registered_patient_device_grant_invalid')
+const employeeAssurance = 'urn:antifraud:acr:openid4vp:employee'
+const deviceOperations = { list: 'r', associate: 'c', disassociate: 'u' } as const
+export type PatientDeviceAccessOperation = keyof typeof deviceOperations
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const cryptography = new CryptographyService({
@@ -106,6 +110,24 @@ export class RegisteredResearchStudyClient {
     return { status: 'fetched' as const, accessToken: token, studyReference: reference, scope }
   }
 
+  /** Obtains one patient-scoped medical-device permission for a server-owned request. */
+  async requestPatientDeviceAccess(subjectDid: string, operation: PatientDeviceAccessOperation, pollOptions?: PollOptions) {
+    const patientPrefix = `${this.options.providerDid}:individual:multibase:`
+    if (!['health-care', 'animal-care', 'health-index', 'animal-index'].includes(this.options.ctx.sector)
+      || !/^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) || !subjectDid.startsWith(patientPrefix)
+      || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(patientPrefix.length))
+      || !Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
+    const section = HealthcareCoreSections.MedicalDevices.attributeValue
+    const scope = `organization/Composition.${deviceOperations[operation]}?${new URLSearchParams({ subject: subjectDid, section })}`
+    const { token, claims, vpToken } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant,
+    }, pollOptions)
+    if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.emergency === true
+      || claims.vp_token !== vpToken || !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
+      || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidPatientDeviceGrant()
+    return { accessToken: token, subjectDid, scope }
+  }
+
   /** The Gateway checks the incident and its current sharing revision for every reading. */
   async readIncidentHeartRate(input: IncidentDeviceRead, signal?: AbortSignal) {
     if (this.options.ctx.sector !== 'health-care' || !/^did:web:[^\s/?#]{1,1015}$/u.test(input.subjectDid)
@@ -148,7 +170,7 @@ export class RegisteredResearchStudyClient {
     const result = await this.transport.exchange(path, {
       thid, jti: thid, iss: actorDid, aud: audience, client_id: clientId,
       body: { client_id: clientId, sub: actorDid, id_token: this.options.bearerToken, client_assertion: assertion,
-        client_assertion_type: 'private_key_jwt', vp_token: vpToken, acr_values: 'urn:antifraud:acr:openid4vp:employee',
+        client_assertion_type: 'private_key_jwt', vp_token: vpToken, acr_values: employeeAssurance,
         purpose, scope, expires_in: 300, token_type: 'Bearer' },
     }, providerDid, pollOptions)
     const envelope = object(result.poll.body)
@@ -166,7 +188,7 @@ export class RegisteredResearchStudyClient {
       || typeof claims.jti !== 'string' || !claims.jti || typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat)
       || claims.iat < issuedAt - 60 || typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp)
       || claims.exp > claims.iat + 300) throw invalid()
-    return { token, claims }
+    return { token, claims, vpToken }
   }
 
   private now() {
