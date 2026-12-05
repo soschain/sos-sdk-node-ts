@@ -6,6 +6,8 @@ import { REPOSITORY_SAFE_EXAMPLES as examples } from 'sos-data-utils-ts/reposito
 import { createPortalPatientDeviceObservationVault } from '../dist/portal-patient-device-observation-vault.js'
 import { createAesGcmProfileSealer } from '../dist/profile-sealer.js'
 import { TransactionalMemoryVaultRepository } from '../dist/transactional-vault.js'
+import { PortalDemoExchange, PortalDemoExchangeClient, createPortalDemoExchangeHandler } from '../dist/portal-demo-exchange.js'
+import { buildDemoWorkspaceScope } from 'sos-data-utils-ts/demo-workspace-scope'
 
 const subject = examples.subjectCardProviders.animalIndexDid
 const device = `urn:uuid:${examples.wearableUuid}`
@@ -32,4 +34,28 @@ test('shares the withdrawal with a second authorized presenter while keeping the
   for (const value of [subject, device, sample.id, examples.didWeb, intent.reason]) {
     assert.equal(JSON.stringify(rows).includes(value), false)
   }
+})
+
+test('routes authorized observation requests through the scoped peer and rejects mismatched results', async () => {
+  const scope = buildDemoWorkspaceScope({ deployment: 'test', network: 'demo', portalFamily: 'soschain', tenantId: 'demo-soschain' })
+  const participant = { actorIdentifier: examples.didWeb, verifiedPhone: examples.phoneE164 }
+  const bearer = 'fixture-observation-service-token-32-characters'
+  const bundle = { resourceType: 'Bundle', type: 'collection', entry: [] }
+  let result = { bundle, mayWithdraw: true }
+  const handler = createPortalDemoExchangeHandler({
+    exchange: new PortalDemoExchange({ store: new TransactionalMemoryVaultRepository() }), scope, bearer,
+    patientDeviceObservationProvider: async input => {
+      assert.equal(input.subjectIdentifier, subject)
+      assert.deepEqual(input.command, { kind: 'list' })
+      assert.deepEqual(input.participant, participant)
+      return result
+    },
+  })
+  const client = new PortalDemoExchangeClient({ baseUrl: examples.httpsBaseUrl, bearer,
+    fetchImpl: async (url, init) => handler(new Request(url, init)) })
+  assert.deepEqual(await client.patientDeviceObservations(scope, subject, participant, { kind: 'list' }), result)
+  result = { bundle: { ...bundle, entry: [{ resource: {
+    resourceType: 'Observation', subject: { identifier: { value: examples.subjectCardProviders.humanIndexDid } },
+  } }] }, mayWithdraw: false }
+  await assert.rejects(client.patientDeviceObservations(scope, subject, participant, { kind: 'list' }), /response_invalid/u)
 })
