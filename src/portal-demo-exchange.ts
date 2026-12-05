@@ -194,7 +194,7 @@ export class PortalDemoExchange {
 }
 
 /** These fields are supplied only by the authenticated peer BFF after resolving its protected profile. */
-export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext}>
+export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext}>
 
 /** BFF-only input: callers derive the account identifier from verified authentication, never a form field. */
 export function derivePortalDemoOrganizationIdentity(scopeKey:string,accountIdentifier:string,sector:string){

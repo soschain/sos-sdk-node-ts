@@ -4,6 +4,7 @@
 
 - Open exact patient medical-device permissions from the registered employee's custody. Bind listing, association and disassociation to the provider's verified SMART grant and the current employee profile.
 - Add a protected transactional vault adapter for patient device associations in portal Demo.
+- Check current registered workforce custody for patient device operations, including veterinary assistants, independently of clinical-document authorship.
 
 ## 0.7.4 - 2026-12-03
 
