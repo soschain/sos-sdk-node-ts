@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Request exact device observation grants for registered controllers and employees while preserving the selected clinical session.
+- Request a separate Observation update grant for withdrawals from one registered patient and device.
 
 - Open exact patient medical-device permissions from the registered employee's custody. Bind listing, association and disassociation to the provider's verified SMART grant and the current employee profile.
 - Add a protected transactional vault adapter for patient device associations in portal Demo.

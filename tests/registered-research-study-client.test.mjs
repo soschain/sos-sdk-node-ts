@@ -142,6 +142,10 @@ test('signs a registered employee presentation and rejects a token for another s
   const grant=await clinicalClient.requestPatientDeviceObservationAccess(patientDid,`urn:uuid:${safe.wearableUuid}`)
   assert.equal(grant.scope,scope)
   assert.equal(packets.at(-1).body.scope,scope)
+  const withdrawalScope=scope.replace('organization/Observation.r?', 'organization/Observation.u?')
+  const withdrawal=await clinicalClient.requestPatientDeviceObservationWithdrawal(patientDid,`urn:uuid:${safe.wearableUuid}`)
+  assert.equal(withdrawal.scope,withdrawalScope)
+  assert.equal(packets.at(-1).body.scope,withdrawalScope)
  }
  const requests=packets.length
  await assert.rejects(responder.requestPatientDeviceObservationAccess(patientDid,'Device/*'),/patient_device/u)

@@ -126,6 +126,12 @@ export class RegisteredResearchStudyClient {
     )
   }
 
+  async requestPatientDeviceObservationWithdrawal(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
+    return this.requestPatientDeviceGrant(
+      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant, 'withdraw'), pollOptions,
+    )
+  }
+
   private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions) {
     const patientPrefix = `${this.options.providerDid}:individual:multibase:`
     if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)

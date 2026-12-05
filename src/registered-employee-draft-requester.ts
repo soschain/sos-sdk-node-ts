@@ -143,6 +143,8 @@ export async function openRegisteredEmployeePatientDeviceAccess(
    check(()=>client.requestPatientDeviceAccess(subjectDid,operation,pollOptions)),
   requestObservationAccess: (deviceReference:string,pollOptions?:PollOptions) =>
    check(()=>client.requestPatientDeviceObservationAccess(subjectDid,deviceReference,pollOptions)),
+  requestObservationWithdrawal: (deviceReference:string,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceObservationWithdrawal(subjectDid,deviceReference,pollOptions)),
  })
 }
 

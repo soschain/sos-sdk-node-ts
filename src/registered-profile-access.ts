@@ -287,13 +287,19 @@ export class RegisteredProfileAccess{
  }
  /** Issue a one-shot grant for the device on the selected card without replacing its clinical session. */
  async requestPatientDeviceObservationAccess(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>){
+  return this.requestDeviceObservationGrant(input,'read')
+ }
+ async requestPatientDeviceObservationWithdrawal(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>){
+  return this.requestDeviceObservationGrant(input,'withdraw')
+ }
+ private async requestDeviceObservationGrant(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>,operation:'read'|'withdraw'){
   const opened=await this.opened(input)
   const assignment=opened.session.authorizedSubjects?.find(subject=>subject.subjectDid===input.subjectDid)
   if(!assignment?.transportSubjectDid||!opened.session.authorizedSubjectDids?.includes(input.subjectDid)
     ||opened.session.selectedSubjectDid!==input.subjectDid||opened.session.subjectDid!==assignment.transportSubjectDid
     ||!['self','controller'].includes(assignment.actorMode))throw denied()
   const subjectDid=assignment.transportSubjectDid
-  const scope=buildPatientDeviceObservationScope(subjectDid,input.deviceReference,denied)
+  const scope=buildPatientDeviceObservationScope(subjectDid,input.deviceReference,denied,operation)
   const {accessToken}=await this.requestSubjectGrant(input,opened,assignment,[scope],true)
   await this.commit(opened)
   return {accessToken,subjectDid,scope}
