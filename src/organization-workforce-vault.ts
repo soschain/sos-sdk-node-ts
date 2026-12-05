@@ -1,6 +1,6 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {normalizeActorContact,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
-import {HealthcareActorRoles,getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
+import {HealthcareActorRoles,getHealthcareRoleByClaim,isPatientDeviceCareRole} from 'sos-data-utils-ts/healthcare-roles'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import type {LicenseListSummary,OrganizationEmployeeLifecycleRecord} from 'sos-data-utils-ts/employee-routing'
@@ -45,14 +45,6 @@ const clinicalAuthorRoles:ReadonlySet<string>=new Set([
   HealthcareActorRoles.MidwiferyProfessional,
   HealthcareActorRoles.Dentist,
   HealthcareActorRoles.Veterinarian,
-])
-const patientDeviceOperatorRoles: ReadonlySet<string> = new Set([
-  HealthcareActorRoles.MedicalDoctors,
-  HealthcareActorRoles.GeneralistMedicalPractitioner,
-  HealthcareActorRoles.SpecialistMedicalPractitioner,
-  HealthcareActorRoles.NursingProfessional,
-  HealthcareActorRoles.Veterinarian,
-  HealthcareActorRoles.VeterinaryTechnicianOrAssistant,
 ])
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex')
 const email=(value:string)=>String(value||'').trim().toLowerCase()
@@ -274,13 +266,13 @@ export class OrganizationWorkforceVaultProvider{
   /** Strict clinical admission never inherits legacy seat/device/group fallbacks. Contact possession and subject consent are established independently by the host. */
   requireClinicalAuthor(input:OrganizationClinicalAuthorAdmission,transaction?:IVaultRepository):Promise<OrganizationClinicalAuthor>{
     if (!input.requiredGroup) return Promise.reject(new OrganizationWorkforceError('employee_clinical_author_denied',403))
-    return this.requireCurrentClinicalWorkforce(input,clinicalAuthorRoles,input.requiredGroup,transaction)
+    return this.requireCurrentClinicalWorkforce(input,role=>clinicalAuthorRoles.has(role),input.requiredGroup,transaction)
   }
   /** A current installation and registered care occupation are required before evaluating patient device consent. */
   requirePatientDeviceOperator(input:Omit<OrganizationClinicalAuthorAdmission,'requiredGroup'>,transaction?:IVaultRepository):Promise<OrganizationClinicalAuthor>{
-    return this.requireCurrentClinicalWorkforce(input,patientDeviceOperatorRoles,undefined,transaction)
+    return this.requireCurrentClinicalWorkforce(input,isPatientDeviceCareRole,undefined,transaction)
   }
-  private async requireCurrentClinicalWorkforce(input:Omit<OrganizationClinicalAuthorAdmission,'requiredGroup'>,roles:ReadonlySet<string>,group?:string,transaction?:IVaultRepository):Promise<OrganizationClinicalAuthor>{
+  private async requireCurrentClinicalWorkforce(input:Omit<OrganizationClinicalAuthorAdmission,'requiredGroup'>,eligibleRole:(role:string)=>boolean,group?:string,transaction?:IVaultRepository):Promise<OrganizationClinicalAuthor>{
     const verified=contact(input.verifiedContact)
     if(!input.organizationReference||!input.sector||!input.profileId||!input.clientInstanceId)throw new OrganizationWorkforceError('employee_clinical_author_denied',403)
     const inspect=async(tx:IVaultRepository):Promise<OrganizationClinicalAuthor>=>{
@@ -292,7 +284,7 @@ export class OrganizationWorkforceVaultProvider{
       const assignmentIdentifier=seat.assignmentIdentifier
       if(typeof assignmentIdentifier!=='string'||!clinicalAssignment.test(assignmentIdentifier))throw new OrganizationWorkforceError('employee_clinical_author_denied',403)
       const role=getHealthcareRoleByClaim(seat.employee.roleCode),employeeContact=seat.employee.contactKind==='phone'?{contactKind:'phone',contact:seat.employee.telephone}:{contactKind:'email',contact:seat.employee.email}
-      if(seat.status!=='active'||seat.employee.status!=='active'||seat.expiresAt<=this.now()||!seat.employee.employeeDid||!role||!roles.has(role.claim)||employeeContact.contactKind!==verified.contactKind||employeeContact.contact!==verified.contact||(group&&!seat.groups?.includes(group))||!license||license.status!=='active'||!registration||registration.clientInstanceId!==input.clientInstanceId||!Number.isSafeInteger(registration.generation)||registration.generation<1||!Number.isSafeInteger(license.maxDevices)||license.maxDevices<1||!Array.isArray(license.devices))throw new OrganizationWorkforceError('employee_clinical_author_denied',403)
+      if(seat.status!=='active'||seat.employee.status!=='active'||seat.expiresAt<=this.now()||!seat.employee.employeeDid||!role||!eligibleRole(role.claim)||employeeContact.contactKind!==verified.contactKind||employeeContact.contact!==verified.contact||(group&&!seat.groups?.includes(group))||!license||license.status!=='active'||!registration||registration.clientInstanceId!==input.clientInstanceId||!Number.isSafeInteger(registration.generation)||registration.generation<1||!Number.isSafeInteger(license.maxDevices)||license.maxDevices<1||!Array.isArray(license.devices))throw new OrganizationWorkforceError('employee_clinical_author_denied',403)
       const activeDevices=license.devices.filter(device=>device.status==='active'),devices=activeDevices.filter(device=>device.clientId===registration.registrationId)
       if(activeDevices.length!==license.activeDevices||activeDevices.length>license.maxDevices||devices.length!==1||devices[0]!.ownerContact!==verified.contact||devices[0]!.ownerContactKind!==verified.contactKind)throw new OrganizationWorkforceError('employee_clinical_author_denied',403)
       return Object.freeze({seat:this.publicSeat(seat),registration:Object.freeze({...registration}),assignmentIdentifier})
