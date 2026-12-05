@@ -66,8 +66,9 @@ test('signs a registered employee presentation and rejects a token for another s
     const response=await gateway.packForRecipientWithContext({thid:message.thid,iss:providerDid,aud:actorDid,body:{data:[]}},actorDid,{context:gatewayContext})
     return Response.json({response})
    }
-   const clinical=path.includes('/health-care/')||path.includes('/animal-care/')
-   const requestedRoute=clinical?{...incidentContext,sector:path.includes('/animal-care/')?'animal-care':'health-care'}:ctx
+   const clinicalSector=['health-care','animal-care','animal-tech'].find(sector=>path.includes(`/${sector}/`))
+   const clinical=Boolean(clinicalSector)
+   const requestedRoute=clinical?{...incidentContext,sector:clinicalSector}:ctx
    assert.equal(path,`/${requestedRoute.tenantId}/cds-${requestedRoute.jurisdiction}/v1/${requestedRoute.sector}/identity/openid/smart/${message.body?'token':'token-response'}`)
    if(message.body){packets.push(message);return new Response('{}',{status:202})}
    const requested=packets.find(packet=>packet.thid===message.thid).body
@@ -126,7 +127,7 @@ test('signs a registered employee presentation and rejects a token for another s
  permitIncidentToken=true
  const patientDid=`${providerDid}:individual:multibase:example-device-patient`
  const section=HealthcareCoreSections.MedicalDevices.attributeValue
- for(const sector of ['health-care','animal-care']){
+ for(const sector of ['health-care','animal-care','animal-tech']){
   const clinicalClient=new sdk.RegisteredResearchStudyClient({...options,ctx:{...ctx,sector}})
   for(const [operation,verb] of [['list','r'],['associate','c'],['disassociate','u']]){
    const result=await clinicalClient.requestPatientDeviceAccess(patientDid,operation)
@@ -136,8 +137,14 @@ test('signs a registered employee presentation and rejects a token for another s
    assert.equal(result.subjectDid,patientDid)
    assert.match(result.accessToken,/^[^\s]+\.[^\s]+\.[^\s]+$/u)
   }
+  const device=`Device/${safe.wearableUuid}`
+  const scope=`organization/Composition.r?${new URLSearchParams({subject:patientDid,section})} organization/Observation.r?${new URLSearchParams({subject:patientDid,device})}`
+  const grant=await clinicalClient.requestPatientDeviceObservationAccess(patientDid,`urn:uuid:${safe.wearableUuid}`)
+  assert.equal(grant.scope,scope)
+  assert.equal(packets.at(-1).body.scope,scope)
  }
  const requests=packets.length
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(patientDid,'Device/*'),/patient_device/u)
  await assert.rejects(responder.requestPatientDeviceAccess(`did:web:foreign.example:individual:multibase:example-patient`,'list'),/patient_device/u)
  assert.equal(packets.length,requests)
  deviceEmergency=true

@@ -11,6 +11,7 @@ import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter} from './r
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {SosGatewaySubjectDirectoryClient,type AuthorizedIndividualSubject,type AuthorizedSubjectVerifiedContact} from './subject-card-directory-client.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
+import {buildPatientDeviceObservationScope} from './registered-patient-device-scope.js'
 import {prepareIndividualAgeWalletOffer} from './professional-wallet-offer.js'
 
 export type RegisteredProfileAccessOptions=RegisteredProfileSessionsOptions&Readonly<{
@@ -243,7 +244,7 @@ export class RegisteredProfileAccess{
   await this.commit(opened,{...rest,authorizedSubjects:assignments,authorizedSubjectDids,scopes:[]},{...opened.profile,allowedSubjectDids:authorizedSubjectDids,updatedAt:this.now().toISOString()})
   return {session:await this.resolveActorSession(input),subjects}
  }
- private async token(compact:string,opened:Opened,patient:string,requested:readonly string[],body:Record<string,unknown>){
+ private async token(compact:string,opened:Opened,patient:string,requested:readonly string[],body:Record<string,unknown>,exactScope=false){
   const parts=text(compact).split('.')
   if(parts.length!==3||parts.some(part=>!part||!/^[A-Za-z0-9_-]+$/u.test(part)))throw denied()
   const policy=this.options.gateway.smartTokenVerification
@@ -263,6 +264,11 @@ export class RegisteredProfileAccess{
   if(body.subject!==patient||body.token_type!=='Bearer'||typeof body.scope!=='string'||claims.scope!==body.scope)throw denied()
   const grants=body.scope.split(/\s+/u).filter(Boolean)
   if(!grants.length||new Set(grants).size!==grants.length||grants.join(' ')!==body.scope)throw denied()
+  if(exactScope){
+   if(body.scope!==requested.join(' ')||claims.client_id!==opened.profile.clientId
+    ||claims.emergency===true||claims.break_glass_incident_id!==undefined)throw denied()
+   return {claims,scopes:grants}
+  }
   for(const grant of grants){const actual=scope(grant,patient);if(!requested.some(value=>{const allowed=scope(value,patient),actions=allowed.head.split('.')[1]!,grantedActions=actual.head.split('.')[1]!;return [...grantedActions].every(action=>actions.includes(action))&&actual.sections.every(section=>allowed.sections.includes('*')||allowed.sections.includes(section))}))throw denied()}
   return {claims,scopes:grants}
  }
@@ -270,13 +276,35 @@ export class RegisteredProfileAccess{
   const opened=await this.opened(input),assignment=opened.session.authorizedSubjects?.find(subject=>subject.subjectDid===input.subjectDid)
   if(!assignment?.transportSubjectDid||!opened.session.authorizedSubjectDids?.includes(input.subjectDid))throw denied()
   const patient=assignment.transportSubjectDid
+  if(!Array.isArray(input.scopes)||!input.scopes.length)throw denied()
+  const requested=input.scopes.map(value=>{const parsed=scope(text(value),input.subjectDid);return buildScopeSmartCompositionAccess({subjectDid:patient,sections:parsed.sections,accessVerb:parsed.head.endsWith('.cruds')?'cruds':parsed.head.endsWith('.rs')?'rs':'r'})})
+  const {accessToken,scopes:grantedScopes}=await this.requestSubjectGrant(input,opened,assignment,requested)
+  const sealedAccessToken=await this.options.sealer.seal(accessToken,`${input.sessionId}:access-token`)
+  const {attester:_oldAttester,...rest}=opened.session
+  const updated={...rest,subjectDid:patient,selectedSubjectDid:input.subjectDid,scopes:grantedScopes,sealedAccessToken,actorMode:assignment.actorMode,...(assignment.attester?{attester:assignment.attester}:{})}
+  await this.commit(opened,updated)
+  return this.resolveSession(input)
+ }
+ /** Issue a one-shot grant for the device on the selected card without replacing its clinical session. */
+ async requestPatientDeviceObservationAccess(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>){
+  const opened=await this.opened(input)
+  const assignment=opened.session.authorizedSubjects?.find(subject=>subject.subjectDid===input.subjectDid)
+  if(!assignment?.transportSubjectDid||!opened.session.authorizedSubjectDids?.includes(input.subjectDid)
+    ||opened.session.selectedSubjectDid!==input.subjectDid||opened.session.subjectDid!==assignment.transportSubjectDid
+    ||!['self','controller'].includes(assignment.actorMode))throw denied()
+  const subjectDid=assignment.transportSubjectDid
+  const scope=buildPatientDeviceObservationScope(subjectDid,input.deviceReference,denied)
+  const {accessToken}=await this.requestSubjectGrant(input,opened,assignment,[scope],true)
+  await this.commit(opened)
+  return {accessToken,subjectDid,scope}
+ }
+ private async requestSubjectGrant(input:AuthInput,opened:Opened,assignment:RegisteredProfileAuthorizedSubject,requested:readonly string[],exactScope=false){
+  const patient=assignment.transportSubjectDid
   let memberVp:string|undefined
   if(opened.profile.actorKind===ActorKinds.IndividualMember){
    if(assignment.actorMode!=='member'||!opened.profile.protectedVpToken||!opened.session.sealedUnlockedVpToken)throw denied()
    memberVp=text(await this.options.sealer.unseal(opened.session.sealedUnlockedVpToken,`${input.sessionId}:unlocked-vp-token`))
   }
-  if(!Array.isArray(input.scopes)||!input.scopes.length)throw denied()
-  const requested=input.scopes.map(value=>{const parsed=scope(text(value),input.subjectDid);return buildScopeSmartCompositionAccess({subjectDid:patient,sections:parsed.sections,accessVerb:parsed.head.endsWith('.cruds')?'cruds':parsed.head.endsWith('.rs')?'rs':'r'})})
   const path=`${this.route(input)}/identity/openid/smart/token`,audience=`${this.baseUrl}${path}`,operation=randomUUID()
   const assertion=await opened.custody.signClientAssertion({clientId:opened.profile.clientId,audience,issuedAt:Math.floor(this.now().getTime()/1000),jti:randomUUID()})
   const message={thid:operation,jti:operation,iss:opened.profile.actorDid,aud:audience,client_id:opened.profile.clientId,body:{client_id:opened.profile.clientId,sub:opened.profile.actorDid,id_token:text(input.idToken),...(memberVp?{vp_token:memberVp}:{}),client_assertion:assertion,client_assertion_type:'private_key_jwt',acr_values:'urn:antifraud:acr:openid4vp:individual',purpose:'TREAT',scope:requested.join(' ')}}
@@ -284,12 +312,8 @@ export class RegisteredProfileAccess{
   const envelope=record(result.poll.body)
   if(envelope.jti!==operation)throw denied()
   const body=record(envelope.body),accessToken=text(body.access_token)
-  const validated=await this.token(accessToken,opened,patient,requested,body)
-  const sealedAccessToken=await this.options.sealer.seal(accessToken,`${input.sessionId}:access-token`)
-  const {attester:_oldAttester,...rest}=opened.session
-  const updated={...rest,subjectDid:patient,selectedSubjectDid:input.subjectDid,scopes:validated.scopes,sealedAccessToken,actorMode:assignment.actorMode,...(assignment.attester?{attester:assignment.attester}:{})}
-  await this.commit(opened,updated)
-  return this.resolveSession(input)
+  const {scopes}=await this.token(accessToken,opened,text(patient),requested,body,exactScope)
+  return {accessToken,scopes}
  }
  async resolveSession(input:SessionInput):Promise<RegisteredProfileSelectedSession>{
   const opened=await this.opened(input),session=opened.session

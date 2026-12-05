@@ -1,4 +1,5 @@
 // Flow contract: one existing actor unlocks registered custody, discovers only provider-confirmed subjects through real encrypted HTTP protocol bytes, obtains exact subject-bound SMART authorization using its normal ES384 client-assertion key, and resolves/reset/revokes the same sealed session. The signed response correlates its request while each SMART JWT retains its independent identifier. The HTTP peer is synthetic protocol evidence, not online GW acceptance.
+import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {createHash,createPublicKey,generateKeyPairSync,randomBytes,randomUUID,sign,verify} from 'node:crypto'
@@ -42,6 +43,9 @@ const secondBytes=Uint8Array.from(secondUuid.replaceAll('-','').match(/../gu),pa
 const secondPatient=`${providerDid}:individual:multibase:${encodeMultibaseSha3(secondBytes,384)}`
 const requestedScope=buildScopeSmartCompositionAccess({subjectDid:alias,accessVerb:'rs'})
 const canonicalScope=buildScopeSmartCompositionAccess({subjectDid:patient,accessVerb:'rs'})
+const observationRoot=buildScopeSmartCompositionAccess({subjectDid:patient,sections:[HealthcareCoreSections.MedicalDevices.attributeValue],accessVerb:'r'})
+const observationScope=`${observationRoot} organization/Observation.r?${new URLSearchParams({subject:patient,device:`Device/${safe.wearableUuid}`})}`
+
 const requestedCrud=buildScopeSmartCompositionAccess({subjectDid:alias,accessVerb:'cruds'})
 const canonicalCrud=buildScopeSmartCompositionAccess({subjectDid:patient,accessVerb:'cruds'})
 const baseUrl=safe.httpsBaseUrl,smartPath=`/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/identity/openid/smart/token`
@@ -134,7 +138,7 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
    assert.equal(request.client_assertion_type,'private_key_jwt')
    assert.equal(request.acr_values,'urn:antifraud:acr:openid4vp:individual')
    assert.equal(request.purpose,'TREAT')
-   assert.ok([canonicalScope,`${canonicalScope} ${canonicalCrud}`,buildScopeSmartCompositionAccess({subjectDid:secondPatient,accessVerb:'rs'})].includes(request.scope))
+   assert.ok([canonicalScope,observationScope,`${canonicalScope} ${canonicalCrud}`,buildScopeSmartCompositionAccess({subjectDid:secondPatient,accessVerb:'rs'})].includes(request.scope))
    const selectedPatient=new URLSearchParams(request.scope.split('?')[1]).get('subject')
    const assertion=request.client_assertion.split('.'),header=JSON.parse(Buffer.from(assertion[0],'base64url')),claims=JSON.parse(Buffer.from(assertion[1],'base64url'))
    assert.equal(header.alg,'ES384');assert.equal(header.kid,assertionKey.kid)
@@ -144,7 +148,7 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
    started?.();if(gate)await gate
    if(fault==='consent')return new Response(JSON.stringify({error:'consent_missing'}),{status:403})
    const seconds=Math.floor(now/1000),scope=fault==='scope'?`${request.scope} user/Observation.cruds`:fault==='broader-cruds'?`${canonicalScope} ${canonicalCrud}`:fault==='narrow-grant'?canonicalScope:request.scope
-   const tokenClaims={iss:providerDid,sub:actorDid,aud:fault==='token-audience'?`${providerDid}:foreign`:providerDid,scope,jti:fault==='independent-token-id'?randomUUID():fault==='missing-token-id'?undefined:fault==='empty-token-id'?'':fault==='invalid-token-id'?7:randomUUID(),iat:seconds,nbf:seconds,exp:fault==='expired-token'?seconds-1:seconds+120}
+   const tokenClaims={iss:providerDid,sub:actorDid,client_id:clientId,aud:fault==='token-audience'?`${providerDid}:foreign`:providerDid,scope,jti:fault==='independent-token-id'?randomUUID():fault==='missing-token-id'?undefined:fault==='empty-token-id'?'':fault==='invalid-token-id'?7:randomUUID(),iat:seconds,nbf:seconds,exp:fault==='expired-token'?seconds-1:seconds+120}
    let accessToken
    if(smartAlg==='ES384'||smartAlg==='ES256'){
     const header={alg:smartAlg,kid:fault==='smart-header-kid'?'synthetic-foreign-kid':ecPublic.kid,typ:'JWT'}
@@ -458,4 +462,19 @@ test('explicit ES256 policy retains compatibility and rejects foreign EC materia
  const wrongPolicy=await begin(t,{smartAlg:'ES256',policyAlg:'ES384'})
  await wrongPolicy.access.refreshAuthorizedSubjects({...request(wrongPolicy.sessionId),verifiedContact:{email:safe.firstContactEmail}})
  await assert.rejects(wrongPolicy.access.selectAuthorizedSubject({...request(wrongPolicy.sessionId),subjectDid:alias,scopes:[requestedScope]}))
+})
+
+test('opens a device-specific grant without replacing a registered controller’s selected clinical session',async t=>{
+ const f=await begin(t), auth=request(f.sessionId)
+ const input={...auth,subjectDid:alias,deviceReference:`urn:uuid:${safe.wearableUuid}`}
+ await assert.rejects(async()=>f.access.requestPatientDeviceObservationAccess(input))
+ await f.access.refreshAuthorizedSubjects({...auth,verifiedContact:{email:safe.firstContactEmail}})
+ const selected=await f.access.selectAuthorizedSubject({...auth,subjectDid:alias,scopes:[requestedScope]})
+ const grant=await f.access.requestPatientDeviceObservationAccess(input)
+ assert.equal(grant.subjectDid,patient)
+ assert.equal(grant.scope,observationScope)
+ assert.equal(f.state.requests.filter(row=>row.path===smartPath).at(-1).message.body.scope,observationScope)
+ assert.equal((await f.access.resolveSession(auth)).accessToken,selected.accessToken)
+ await assert.rejects(f.access.requestPatientDeviceObservationAccess({...input,subjectDid:secondAlias}))
+ await assert.rejects(f.access.requestPatientDeviceObservationAccess({...input,deviceReference:'Device/*'}))
 })

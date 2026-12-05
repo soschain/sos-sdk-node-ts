@@ -141,6 +141,8 @@ export async function openRegisteredEmployeePatientDeviceAccess(
   routeContext:Object.freeze({...routeContext}),
   requestAccess: (operation:PatientDeviceAccessOperation,pollOptions?:PollOptions) =>
    check(()=>client.requestPatientDeviceAccess(subjectDid,operation,pollOptions)),
+  requestObservationAccess: (deviceReference:string,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceObservationAccess(subjectDid,deviceReference,pollOptions)),
  })
 }
 

@@ -6,6 +6,8 @@ import { buildFhirParametersResourceFromSearchParams } from 'fhir-data-utils-ts/
 import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
 import { buildScopeSmartCompositionAccess } from 'sos-data-utils-ts/consent-smart-scopes'
+import { DataspaceSectors } from 'sos-data-utils-ts/dataspace-sectors'
+import { buildPatientDeviceObservationScope } from './registered-patient-device-scope.js'
 import { HealthcareCoreSections } from 'sos-data-utils-ts/healthcare-sections'
 import type { IncidentDeviceRead } from 'sos-data-utils-ts/incident-device-observation'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
@@ -112,13 +114,23 @@ export class RegisteredResearchStudyClient {
 
   /** Obtains one patient-scoped medical-device permission for a server-owned request. */
   async requestPatientDeviceAccess(subjectDid: string, operation: PatientDeviceAccessOperation, pollOptions?: PollOptions) {
-    const patientPrefix = `${this.options.providerDid}:individual:multibase:`
-    if (!['health-care', 'animal-care', 'health-index', 'animal-index'].includes(this.options.ctx.sector)
-      || !/^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) || !subjectDid.startsWith(patientPrefix)
-      || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(patientPrefix.length))
-      || !Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
+    if (!Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
     const section = HealthcareCoreSections.MedicalDevices.attributeValue
     const scope = `organization/Composition.${deviceOperations[operation]}?${new URLSearchParams({ subject: subjectDid, section })}`
+    return this.requestPatientDeviceGrant(subjectDid, scope, pollOptions)
+  }
+
+  async requestPatientDeviceObservationAccess(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
+    return this.requestPatientDeviceGrant(
+      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant), pollOptions,
+    )
+  }
+
+  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions) {
+    const patientPrefix = `${this.options.providerDid}:individual:multibase:`
+    if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
+      || !/^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) || !subjectDid.startsWith(patientPrefix)
+      || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(patientPrefix.length))) throw invalidPatientDeviceGrant()
     const { token, claims, vpToken } = await this.requestGrant({
       purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant,
     }, pollOptions)
