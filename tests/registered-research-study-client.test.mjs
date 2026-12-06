@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {createPublicKey,generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto'
 import test from 'node:test'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
+import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fixtures'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
@@ -47,6 +48,9 @@ test('signs a registered employee presentation and rejects a token for another s
  let deviceEmergency=false
  let emergencyIncidentOverride
  let unexpectedAssignmentConsent=false
+ const cardDid=SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD.find(card=>card.subjectKind==='human').uhcId
+ const patientDid=`${providerDid}:individual:multibase:example-device-patient`
+ let returnedCardSubject=patientDid
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
@@ -76,8 +80,11 @@ test('signs a registered employee presentation and rejects a token for another s
    const requested=packets.find(packet=>packet.thid===message.thid).body
    const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
    const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
-   const targetScope=clinical?requested.scope:scope
-   const target=clinical ? new URLSearchParams(requested.scope.split('?')[1]).get('subject') : reference
+   const [requestedCapability, requestedQuery]=requested.scope.split('?')
+   const requestedSubject=new URLSearchParams(requestedQuery).get('subject')
+   const target=clinical ? requestedSubject===cardDid ? returnedCardSubject : requestedSubject : reference
+   const targetScope=clinical ? requestedSubject===cardDid
+    ? `${requestedCapability}?${new URLSearchParams({subject:target})}` : requested.scope : scope
    const emergency=requested.break_glass
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
     ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
@@ -132,7 +139,17 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.equal(incidentReads.length,1)
 
  permitIncidentToken=true
- const patientDid=`${providerDid}:individual:multibase:example-device-patient`
+ const cardGrant=await responder.requestClinicalPatientDeviceAccess(cardDid,'list')
+ const assignmentPrefix=`organization/${ResourceTypesFhirR4.DeviceUseStatement}.r?`
+ assert.equal(packets.at(-1).body.scope,assignmentPrefix+new URLSearchParams({subject:cardDid}))
+ assert.equal(cardGrant.subjectDid,patientDid)
+ assert.equal(cardGrant.scope,assignmentPrefix+new URLSearchParams({subject:patientDid}))
+ const previousRequests=packets.length
+ await assert.rejects(responder.requestPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ assert.equal(packets.length,previousRequests)
+ returnedCardSubject=`${safe.subjectCardProviders.humanIndexDid}:individual:multibase:foreign-device-patient`
+ await assert.rejects(responder.requestClinicalPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ returnedCardSubject=patientDid
  const emergency={subjectKind:'human',reasonCode:'life-threatening',incidentId,justification:'Immediate assistance for a life-threatening incident.'}
  const emergencyGrant=await responder.requestPatientDeviceEmergencyAccess(patientDid,emergency)
  assert.equal(emergencyGrant.subjectDid,patientDid)

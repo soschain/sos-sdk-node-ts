@@ -7,7 +7,7 @@ import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
 import { buildScopeSmartCompositionAccess } from 'sos-data-utils-ts/consent-smart-scopes'
 import { DataspaceSectors } from 'sos-data-utils-ts/dataspace-sectors'
-import { buildPatientDeviceObservationScope } from './registered-patient-device-scope.js'
+import { buildPatientDeviceObservationScope, isPrintedPatientCardDid } from './registered-patient-device-scope.js'
 import { HealthcareCoreSections } from 'sos-data-utils-ts/healthcare-sections'
 import type { IncidentDeviceRead } from 'sos-data-utils-ts/incident-device-observation'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
@@ -178,17 +178,18 @@ export class RegisteredResearchStudyClient {
   }
 
   private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' = 'delegated') {
+    const resolvePrintedCard = authority === 'clinical-assignment' && isPrintedPatientCardDid(subjectDid)
     if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
-      || !this.isIndexedPatient(subjectDid)) throw invalidPatientDeviceGrant()
-    const { token, claims, vpToken } = await this.requestGrant({
-      purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant,
+      || (!resolvePrintedCard && !this.isIndexedPatient(subjectDid))) throw invalidPatientDeviceGrant()
+    const { token, claims, vpToken, grantReference, grantScope } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant, resolvePrintedCard,
     }, pollOptions)
     if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.emergency === true
       || claims.break_glass_incident_id !== undefined || claims.vp_token !== vpToken) throw invalidPatientDeviceGrant()
     if (authority === 'clinical-assignment' ? claims.consent_ids !== undefined
       : !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
         || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidPatientDeviceGrant()
-    return { accessToken: token, subjectDid, scope }
+    return { accessToken: token, subjectDid: grantReference, scope: grantScope }
   }
 
   /** The Gateway checks the incident and its current sharing revision for every reading. */
@@ -217,6 +218,7 @@ export class RegisteredResearchStudyClient {
 
   private async requestGrant(input: Readonly<{
     purpose: string; scope: string; reference: string; invalid(): Error; breakGlass?: PatientDeviceEmergencyRequest;
+    resolvePrintedCard?: boolean;
   }>, pollOptions?: PollOptions) {
     const { purpose, scope, reference, invalid } = input
     const { actorDid, clientId, providerDid, role } = this.options
@@ -239,19 +241,23 @@ export class RegisteredResearchStudyClient {
     const envelope = object(result.poll.body)
     const body = object(envelope?.body)
     const token = body?.access_token
+    const grantReference = input.resolvePrintedCard ? body?.subject : reference
+    if (typeof grantReference !== 'string' || (input.resolvePrintedCard && !this.isIndexedPatient(grantReference))) throw invalid()
+    const grantScope = input.resolvePrintedCard
+      ? `${scope.slice(0, scope.indexOf('?'))}?${new URLSearchParams({ subject: grantReference })}` : scope
     if (envelope?.jti !== thid || typeof token !== 'string' || body?.token_type !== 'Bearer'
-      || body.subject !== reference || body.scope !== scope) throw invalid()
+      || body.subject !== grantReference || body.scope !== grantScope) throw invalid()
     const { algorithm, resolveSigningJwk } = this.options.smartTokenVerification
     const key = await resolveSigningJwk(providerDid)
     if (!('alg' in key) || key.alg !== algorithm) throw invalid()
     const now = this.now()
     const claims = await verifyPinnedJwt(token, { keys: [key] }, providerDid, now, { audience: providerDid, cryptography })
     if (claims.aud !== providerDid || claims.sub !== actorDid || claims.client_id !== clientId
-      || claims.purpose !== purpose || claims.scope !== scope
+      || claims.purpose !== purpose || claims.scope !== grantScope
       || typeof claims.jti !== 'string' || !claims.jti || typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat)
       || claims.iat < issuedAt - 60 || typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp)
       || claims.exp > claims.iat + 300) throw invalid()
-    return { token, claims, vpToken }
+    return { token, claims, vpToken, grantReference, grantScope }
   }
 
   private now() {

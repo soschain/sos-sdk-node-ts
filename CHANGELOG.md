@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accept a printed card for clinical device assignment when its verified provider matches a configured index. Verify the returned canonical patient and exact assignment scope before using the grant.
 - Bind registered employee device requests to an exact server-configured patient index and sign the request for that index while retaining workforce custody on the home host.
 
 - Send registered workforce orders to the configured host coverage scope, including UN M49 World (001), while retaining the organization's tenant jurisdiction.

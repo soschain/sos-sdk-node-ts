@@ -17,6 +17,7 @@ import {openServerProfileCustodyKeys} from './server-profile-custody-keys.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
 import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
+import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import type {PortableProfessionalProvider} from './portable-professional-evidence.js'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
@@ -133,12 +134,15 @@ export async function openRegisteredEmployeePatientDeviceAccess(
  options: RegisteredEmployeeGatewayOptions,
  input: RegisteredEmployeeDraftRequesterInput & Readonly<{idToken:string}>,
  patientDid: string,
+ verifiedCardProviderDid?: string,
 ) {
  const subjectDid=text(patientDid,1024)
- const patientProvider=getProviderDidFromSubjectDid(subjectDid)
+ const printedCard=isPrintedPatientCardDid(subjectDid)
+ if (printedCard !== (verifiedCardProviderDid !== undefined)) throw denied()
+ const patientProvider=printedCard ? text(verifiedCardProviderDid,1024) : getProviderDidFromSubjectDid(subjectDid)
  let authority=text(options.hostAuthorityDid)
  let baseUrl: string | undefined
- if (!patientProvider.startsWith(authority + ':')) {
+ if (printedCard || !patientProvider.startsWith(authority + ':')) {
   for (const candidate of options.patientIndexGateways ?? []) {
    if (!URL.canParse(candidate.baseUrl)) continue
    const url = new URL(candidate.baseUrl)
@@ -156,13 +160,16 @@ export async function openRegisteredEmployeePatientDeviceAccess(
   }
   if (!baseUrl) throw denied()
  }
- namespace(subjectDid,authority)
- const [tenantId,coverage,version,sector,individual,identifierType,secureId,extra]=subjectDid.slice(authority.length+1).split(':')
- if(!tenantId||!coverage?.startsWith('cds-')||!sector||version!=='v1'||individual!=='individual'
-  ||identifierType!=='multibase'||!secureId||extra!==undefined)throw denied()
+ namespace(patientProvider,authority)
+ const [tenantId,coverage,version,sector,extra]=patientProvider.slice(authority.length+1).split(':')
+ if(!tenantId||!coverage?.startsWith('cds-')||!sector||version!=='v1'||extra!==undefined)throw denied()
  const routeContext={tenantId,jurisdiction:coverage.slice('cds-'.length),sector}
  const providerDid=createHostedDidWeb(authority,tenantId,{version,jurisdiction:routeContext.jurisdiction,sector})
  if (providerDid !== patientProvider) throw denied()
+ if (!printedCard) {
+  const subjectPrefix = `${providerDid}:individual:multibase:`
+  if (!subjectDid.startsWith(subjectPrefix) || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(subjectPrefix.length))) throw denied()
+ }
  const {client,check,gatewayBaseUrl}=await openRegisteredEmployeeGateway(options,input,{providerDid,routeContext,baseUrl})
  return Object.freeze({
   gatewayBaseUrl:new URL(gatewayBaseUrl).origin,

@@ -9,6 +9,7 @@ import * as api from '../dist/index.js'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
+import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fixtures'
 const collections={profiles:'synthetic-draft-profiles',walletSessions:'synthetic-draft-wallet-sessions',enrollmentGrants:'synthetic-draft-enrollment-grants'}
 const seed=Buffer.alloc(32,23).toString('base64url'),token=Buffer.alloc(32,37).toString('base64url'),sessionId=createHash('sha256').update(token).digest('hex')
 const now=()=>new Date('2026-01-01T00:00:00Z'),hostAuthorityDid=buildAuthorityDidWeb({authority:safe.httpsBaseUrl}),routeContext={tenantId:safe.tenantId,jurisdiction:'CA',sector:safe.sector},role='ISCO-08|2250'
@@ -130,9 +131,18 @@ test('routes a patient device grant only to the exact configured foreign index a
  assert.equal(decodeJwt(request.message.body.client_assertion).aud, request.url)
  assert.equal(decodeJwt(request.message.body.vp_token).aud, remoteProvider)
  assert.equal(request.message.body.sub, profile.actorDid)
+ const printedCard = SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD.find(card => card.subjectKind === 'animal').uhcId
+ await assert.rejects(api.openRegisteredEmployeePatientDeviceAccess(trusted, employee, printedCard), api.RegisteredEmployeeDraftRequesterDeniedError)
+ await assert.rejects(api.openRegisteredEmployeePatientDeviceAccess(trusted, employee, printedCard,
+  remoteProvider.replace(':cds-CA-BC:', ':cds-CA-ON:')), api.RegisteredEmployeeDraftRequesterDeniedError)
+ const scanned = await api.openRegisteredEmployeePatientDeviceAccess(trusted, employee, printedCard, remoteProvider)
+ assert.equal(scanned.gatewayBaseUrl, remoteOrigin)
+ await assert.rejects(scanned.requestClinicalAssignment('associate'), { status: 403 })
+ assert.equal(new URL(requests[1].url).origin, remoteOrigin)
+ assert.equal(new URLSearchParams(requests[1].message.body.scope.split('?')[1]).get('subject'), printedCard)
  await vault.delete(collections.profiles, profile.id)
  await assert.rejects(opened.requestClinicalAssignment('associate'), api.RegisteredEmployeeDraftRequesterDeniedError)
- assert.equal(requests.length, 1)
+ assert.equal(requests.length, 2)
 })
 test('does not turn an unconsumed invitation into employee authority',async()=>{
  const s=await setup(),resolve=need(),{consumedEnrollments:_consumed,...pending}=s.grant
