@@ -151,14 +151,15 @@ export class RegisteredResearchStudyClient {
     const { incidentId, subjectKind, reasonCode } = input
     const justification = input.justification.trim()
     const sector = subjectKind === 'animal' ? DataspaceSectors.AnimalCare : DataspaceSectors.HealthCare
-    if (this.options.ctx.sector !== sector || !this.isIndexedPatient(subjectDid)
+    const resolvePrintedCard = isPrintedPatientCardDid(subjectDid)
+    if (this.options.ctx.sector !== sector || (!resolvePrintedCard && !this.isIndexedPatient(subjectDid))
       || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u.test(incidentId)
       || justification.length < 10 || justification.length > 500) throw invalidPatientDeviceGrant()
     const breakGlass = { incidentId, subjectKind, reasonCode, justification } as PatientDeviceEmergencyRequest
-    const scope = `organization/Composition.rs?${new URLSearchParams({ subject: subjectDid, section: '*' })}`
-    const { token, claims, vpToken } = await this.requestGrant({
+    const scope = buildScopeSmartCompositionAccess({ subjectDid, sections: ['*'] })
+    const { token, claims, vpToken, grantReference, grantScope } = await this.requestGrant({
       purpose: HealthcareConsentPurposes.EmergencyTreatment, scope, reference: subjectDid,
-      invalid: invalidPatientDeviceGrant, breakGlass,
+      invalid: invalidPatientDeviceGrant, breakGlass, resolvePrintedCard,
     }, pollOptions)
     const { emergency_consent_id: emergencyConsentId, break_glass_authorization_id: authorizationId,
       emergency_consent_expires_at: consentExpiresAt, exp: expiresAt } = claims
@@ -168,7 +169,7 @@ export class RegisteredResearchStudyClient {
       || typeof authorizationId !== 'string' || !authorizationId.trim()
       || typeof expiresAt !== 'number' || typeof consentExpiresAt !== 'string'
       || !(Date.parse(consentExpiresAt) >= expiresAt * 1000)) throw invalidPatientDeviceGrant()
-    return { accessToken: token, subjectDid, scope, expiresAt, emergencyConsentId, authorizationId }
+    return { accessToken: token, subjectDid: grantReference, scope: grantScope, expiresAt, emergencyConsentId, authorizationId }
   }
 
   private isIndexedPatient(subjectDid: string) {
@@ -243,8 +244,13 @@ export class RegisteredResearchStudyClient {
     const token = body?.access_token
     const grantReference = input.resolvePrintedCard ? body?.subject : reference
     if (typeof grantReference !== 'string' || (input.resolvePrintedCard && !this.isIndexedPatient(grantReference))) throw invalid()
-    const grantScope = input.resolvePrintedCard
-      ? `${scope.slice(0, scope.indexOf('?'))}?${new URLSearchParams({ subject: grantReference })}` : scope
+    let grantScope = scope
+    if (input.resolvePrintedCard) {
+      const [capability, query] = scope.split('?')
+      const parameters = new URLSearchParams(query)
+      parameters.set('subject', grantReference)
+      grantScope = `${capability}?${parameters}`
+    }
     if (envelope?.jti !== thid || typeof token !== 'string' || body?.token_type !== 'Bearer'
       || body.subject !== grantReference || body.scope !== grantScope) throw invalid()
     const { algorithm, resolveSigningJwk } = this.options.smartTokenVerification

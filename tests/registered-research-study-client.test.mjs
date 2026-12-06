@@ -81,10 +81,12 @@ test('signs a registered employee presentation and rejects a token for another s
    const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
    const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
    const [requestedCapability, requestedQuery]=requested.scope.split('?')
-   const requestedSubject=new URLSearchParams(requestedQuery).get('subject')
+   const parameters=new URLSearchParams(requestedQuery)
+   const requestedSubject=parameters.get('subject')
    const target=clinical ? requestedSubject===cardDid ? returnedCardSubject : requestedSubject : reference
+   if (requestedSubject===cardDid) parameters.set('subject',target)
    const targetScope=clinical ? requestedSubject===cardDid
-    ? `${requestedCapability}?${new URLSearchParams({subject:target})}` : requested.scope : scope
+    ? `${requestedCapability}?${parameters}` : requested.scope : scope
    const emergency=requested.break_glass
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
     ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
@@ -157,6 +159,13 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.equal(packets.at(-1).body.scope,`organization/Composition.rs?${new URLSearchParams({subject:patientDid,section:'*'})}`)
  assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.EmergencyTreatment)
  assert.deepEqual(packets.at(-1).body.break_glass,emergency)
+ const printedEmergency=await responder.requestPatientDeviceEmergencyAccess(cardDid,emergency)
+ assert.equal(printedEmergency.subjectDid,patientDid)
+ assert.equal(printedEmergency.scope,emergencyGrant.scope)
+ assert.equal(packets.at(-1).body.scope,buildScopeSmartCompositionAccess({subjectDid:cardDid,sections:['*']}))
+ returnedCardSubject=`${safe.subjectCardProviders.humanIndexDid}:individual:multibase:foreign-device-patient`
+ await assert.rejects(responder.requestPatientDeviceEmergencyAccess(cardDid,emergency),/registered_patient_device_grant_invalid/u)
+ returnedCardSubject=patientDid
  emergencyIncidentOverride='another-incident'
  await assert.rejects(responder.requestPatientDeviceEmergencyAccess(patientDid,emergency),/registered_patient_device_grant_invalid/u)
  emergencyIncidentOverride=undefined
