@@ -26,6 +26,8 @@ import type {PortalClinicalDocumentVaultProvider,PortalClinicalDocumentOperation
 import type {PendingSubjectEvidenceUploadDocument} from './provisional-subject-evidence-vault.js'
 import {ManagerError} from 'sos-sdk-core-ts/manager-error'
 import type {PortalPatientDeviceCommand,PortalPatientDeviceResult} from './portal-patient-device-vault.js'
+import {isPatientDeviceAssociationId} from 'sos-sdk-core-ts/patient-device-association-directory'
+import type {BreakGlassReasonCode} from 'sos-data-utils-ts/emergency-clinical-access'
 import type {PatientDeviceObservationWithdrawalRequest} from 'sos-sdk-core-ts/patient-device-observation-withdrawal'
 
 /** Minimal synthetic directory projection; it does not convey real subject authority. */
@@ -219,12 +221,19 @@ export type PortalDemoConsentResult=Readonly<{kind:'evaluation';evaluation:Porta
 export type PortalDemoConsentProviderFactory=(input:Readonly<{scope:DemoWorkspaceScope;subjectIdentifier:string;participant:PortalDemoCareParticipant}>)=>Promise<Readonly<{provider:PortalConsentVaultProvider;actor:ConsentActorDescriptor;actorRole:string;requestContext?:Omit<PortalPermissionRequestContext,'consentIdentifier'|'requestedAt'>}>>
 export type PortalDemoClinicalDocumentProviderFactory=(input:Readonly<{scope:DemoWorkspaceScope;subjectIdentifier:string;participant:PortalDemoCareParticipant}>)=>Promise<PortalClinicalDocumentVaultProvider>
 export type PortalDemoPatientDeviceProviderFactory=(input:Readonly<{scope:DemoWorkspaceScope;subjectIdentifier:string;participant:PortalDemoCareParticipant}>)=>Promise<Readonly<{execute(command:unknown):Promise<PortalPatientDeviceResult>}>>
-export type PortalDemoPatientDeviceObservationCommand = Readonly<{kind:'list'}> |
+export type PortalDemoPatientDeviceObservationCommand = Readonly<{kind:'list';emergencyGrantId?:string}> |
   (Omit<PatientDeviceObservationWithdrawalRequest, 'subjectReference' | 'reason'> & Readonly<{kind:'withdraw'}>)
 export type PortalDemoPatientDeviceObservationResult = Readonly<{
   bundle: Readonly<{resourceType:'Bundle';type:'collection';entry:readonly unknown[]}>;
   mayWithdraw: boolean;
 }>
+export type PortalDemoPatientDeviceEmergencyRequest = Readonly<{
+  incidentId: string; justification: string; reasonCode?: Exclude<BreakGlassReasonCode, 'animal-emergency'>;
+}>
+export type PortalDemoPatientDeviceEmergencyGrant = Readonly<{id:string;expiresAt:number}>
+export type PortalDemoPatientDeviceEmergencyProvider = (input: Readonly<{
+  scope:DemoWorkspaceScope;subjectIdentifier:string;participant:PortalDemoCareParticipant;command:unknown;
+}>) => Promise<PortalDemoPatientDeviceEmergencyGrant & Readonly<{subjectIdentifier:string}>>
 export type PortalDemoPatientDeviceObservationProvider = (input: Readonly<{
   scope:DemoWorkspaceScope;subjectIdentifier:string;participant:PortalDemoCareParticipant;command:unknown;
 }>) => Promise<PortalDemoPatientDeviceObservationResult>
@@ -254,7 +263,7 @@ export type PortalDemoSubjectAgeReviewProvider=(input:Readonly<{
 const EVIDENCE_TRANSFER_HEADER='x-portal-evidence-transfer'
 // Each file rounds independently; reserve separate bounded JSON/metadata overhead.
 const EVIDENCE_TRANSFER_LIMIT=PendingSubjectEvidencePolicy.maxFiles*4*Math.ceil(PendingSubjectEvidencePolicy.maxFileBytes/3)+64*1024
-export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider}>) {
+export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider}>) {
   const authorized=serviceCredential(options.bearer)
   collections(options.scope)
   return async(request:Request):Promise<Response>=>{
@@ -340,7 +349,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
         const {executePortalClinicalDocumentOperation}=await import('./portal-clinical-document-vault.js')
         return Response.json({result:await executePortalClinicalDocumentOperation(provider,body.clinicalDocument)})
       }
-      if(body.operation==='patientDevices'||body.operation==='patientDeviceObservations'){
+      if(body.operation==='patientDevices'||body.operation==='patientDeviceObservations'||body.operation==='patientDeviceEmergency'){
         const headers={'cache-control':'no-store'}
         const deviceProvider = options.patientDeviceProviderFactory
         const observationProvider = options.patientDeviceObservationProvider
@@ -351,6 +360,9 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
         validateVerifiedPhone(body.participant.verifiedPhone)
         try {
           const context = { scope:options.scope, subjectIdentifier:body.subjectIdentifier, participant:body.participant }
+          if(body.operation==='patientDeviceEmergency' && options.patientDeviceEmergencyProvider){
+            return Response.json({result:await options.patientDeviceEmergencyProvider({...context,command:body.command})},{headers})
+          }
           if(body.operation==='patientDeviceObservations' && observationProvider){
             return Response.json({result:await observationProvider({...context,command:body.command})},{headers})
           }
@@ -451,11 +463,22 @@ export class PortalDemoExchangeClient {
       &&(patientDevice.kind==='associate'||result.association.status==='stopped'))return result
     throw new TypeError('demo_patient_device_response_invalid')
   }
+  async requestPatientDeviceEmergency(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,
+    command:PortalDemoPatientDeviceEmergencyRequest):Promise<PortalDemoPatientDeviceEmergencyGrant>{
+    const result = await this.call<PortalDemoPatientDeviceEmergencyGrant & {subjectIdentifier:string}>({
+      operation:'patientDeviceEmergency',scope,subjectIdentifier,participant,command,
+    })
+    if(result?.subjectIdentifier!==subjectIdentifier||!isPatientDeviceAssociationId(result.id)
+      ||!Number.isSafeInteger(result.expiresAt)||result.expiresAt*1000<=Date.now()){
+      throw new TypeError('demo_patient_device_emergency_response_invalid')
+    }
+    return {id:result.id,expiresAt:result.expiresAt}
+  }
   async patientDeviceObservations(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,
     command:PortalDemoPatientDeviceObservationCommand):Promise<PortalDemoPatientDeviceObservationResult>{
     const result = await this.call<PortalDemoPatientDeviceObservationResult>({operation:'patientDeviceObservations',scope,subjectIdentifier,participant,command})
     if(result?.bundle?.resourceType!=='Bundle'||result.bundle.type!=='collection'||!Array.isArray(result.bundle.entry)
-      ||typeof result.mayWithdraw!=='boolean'||!result.bundle.entry.every(entry=>{
+      ||typeof result.mayWithdraw!=='boolean'||(command.kind==='list'&&command.emergencyGrantId!==undefined&&result.mayWithdraw)||!result.bundle.entry.every(entry=>{
         const resource=(entry as {resource?: {resourceType?:string;subject?:{identifier?:{value?:string}};patient?:{identifier?:{value?:string}}}})?.resource
         return resource?.resourceType==='DeviceMetric'
           ||resource?.resourceType==='Observation'&&resource.subject?.identifier?.value===subjectIdentifier

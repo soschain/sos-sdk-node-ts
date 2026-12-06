@@ -26,6 +26,26 @@ test('discovers only provider-authorized care inbox subjects over the authentica
   assert.equal(requests,1)
 })
 
+test('binds an emergency device grant to the exact patient through the authenticated peer exchange', async () => {
+  const exchange = new PortalDemoExchange({store:new TransactionalMemoryVaultRepository()})
+  const bearer = 'fixture-service-token-at-least-32-characters'
+  const emergency = { incidentId: 'incident-123', justification: 'Emergency clinical read is required.' }
+  const grant = { id: 'f8ee8f91-0d79-4220-858b-c60d13b77894', expiresAt: Math.floor(Date.now() / 1000) + 60 }
+  let resultSubject = card.subjectIdentifier
+  const handle = createPortalDemoExchangeHandler({ exchange, scope, bearer,
+    async patientDeviceEmergencyProvider(input) {
+      assert.equal(input.subjectIdentifier, card.subjectIdentifier)
+      assert.deepEqual(input.command, emergency)
+      return { ...grant, subjectIdentifier: resultSubject }
+    },
+  })
+  const client = new PortalDemoExchangeClient({baseUrl:'http://localhost:4317',bearer,fetchImpl:async(url,init)=>handle(new Request(url,init))})
+  assert.deepEqual(await client.requestPatientDeviceEmergency(scope,card.subjectIdentifier,professional,emergency),grant)
+  resultSubject = 'urn:uuid:another-subject'
+  await assert.rejects(client.requestPatientDeviceEmergency(scope,card.subjectIdentifier,professional,emergency), /emergency_response_invalid/u)
+  await assert.rejects(client.requestPatientDeviceEmergency(other,card.subjectIdentifier,professional,emergency), {status:403})
+})
+
 test('shares a card and one Communication history across BFF clients without a GW',async()=>{
   const store=new TransactionalMemoryVaultRepository()
   const exchange=new PortalDemoExchange({store})

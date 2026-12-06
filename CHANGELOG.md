@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bind Demo emergency device grants to the authenticated peer and exact patient, and retain clinic assignment history for authorized monitoring reads.
 - Share the audited Break Glass consent and controller-notice lifecycle across provider runtimes.
 
 - Request a patient- and incident-bound break-glass SMART read grant from current registered employee custody and verify the emergency audit claims before returning it to the server caller.

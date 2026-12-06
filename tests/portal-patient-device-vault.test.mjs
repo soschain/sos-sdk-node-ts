@@ -106,4 +106,12 @@ test('separates the registered organization catalogue from personal equipment an
   await assert.rejects(open(false).execute({ kind: 'disassociate', ...clinicIntent }), { code: 'forbidden' })
   ownerOrganizationDid = organizationEquipmentDid
   assert.equal((await open(true).execute({ kind: 'disassociate', ...clinicIntent })).association.status, 'stopped')
+  const directory = open(false)
+  const history = await vault.runTransaction(tx => directory.readPatientHistory(tx, {kind:'person',reference:authority.subjectDid}))
+  assert.equal(history.length, 1)
+  assert.equal(history[0].ownerOrganizationDid, organizationEquipmentDid)
+  assert.ok(history[0].effectiveUntil)
+  assert.deepEqual(await vault.runTransaction(tx=>directory.readPatientHistory(tx, {
+    kind:'person',reference:example.subjectCardProviders.animalIndexDid,
+  })), [])
 })

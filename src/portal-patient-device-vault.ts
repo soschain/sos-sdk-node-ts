@@ -108,6 +108,12 @@ export function createPortalPatientDeviceVault({
 
   return {
     collectionName,
+    /** Internal provider read after checking emergency authority in this transaction. */
+    async readPatientHistory(transaction: IVaultRepository, target: PatientDeviceAssociationTarget) {
+      const rows = await transaction.query<VaultRow>(collectionName, {})
+      const histories = await Promise.all(rows.map(row => open(row)))
+      return histories.flat().filter(link => link.target.reference === target.reference && link.target.kind === target.kind)
+    },
     async execute(input: unknown): Promise<PortalPatientDeviceResult> {
       const command = commandFrom(input)
       const action = command.kind === 'available' ? 'associate'
