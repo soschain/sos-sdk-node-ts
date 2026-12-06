@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
+import {decodeJwt} from 'jose'
+import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import * as api from '../dist/index.js'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
@@ -80,6 +82,57 @@ test('admits the completed organization under its configured enrollment host wit
  const s=await setup(),resolve=need()
  const result=await resolve({vault:s.vault,sealer:s.sealer,collections,hostAuthorityDid,gatewayBaseUrl:safe.httpsBaseUrl,now},s.input)
  assert.equal(result.recordedRole,role);assert.equal(result.profileId,s.profile.profileId)
+})
+test('routes a patient device grant only to the exact configured foreign index and keeps workforce custody local', async () => {
+ const { options, input, vault, profile } = await setup()
+ const remoteOrigin = 'https://index.' + new URL(safe.httpsBaseUrl).hostname
+ const remoteAuthority = buildAuthorityDidWeb({ authority: remoteOrigin })
+ const route = { tenantId: safe.tenantId, jurisdiction: 'CA-BC', sector: 'animal-care' }
+ const remoteProvider = `${remoteAuthority}:${route.tenantId}:cds-${route.jurisdiction}:v1:${route.sector}`
+ const patient = remoteProvider + ':individual:multibase:synthetic-animal-patient'
+ const employee = { ...input, idToken: 'synthetic-firebase-token' }
+ const contact = []
+ const gatewayContext = { profile: { profileId: 'synthetic-index' }, runtime: { runtimeId: 'synthetic-index-service', runtimeType: 'backend-service' } }
+ const gateway = new OrganizationRegistrationWallet({ resolveRecipientJwk: async () => { throw new Error('unexpected_reply') } })
+ await gateway.provisionCommunicationKeys(gatewayContext, seed)
+ const gatewayKeys = gateway.getPublicJwks(gatewayContext)
+ const requests = []
+ const trusted = {
+  ...options,
+  patientIndexGateways: [{ baseUrl: remoteOrigin, ...route }],
+  resolveGateway(did, context, baseUrl) {
+   contact.push({ did, context, baseUrl })
+   return {
+    resolveRecipientJwk: async () => gatewayKeys.encryption,
+    resolveGatewaySigningJwk: async () => gatewayKeys.signing,
+    smartTokenVerification: { algorithm: 'ES384', resolveSigningJwk: async () => { throw new Error('stop_before_network') } },
+   }
+  },
+  fetchImpl: async (url, init) => {
+   const message = (await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'), { context: gatewayContext })).content
+   requests.push({ url: String(url), message, redirect: init.redirect })
+   return new Response(null, { status: 403 })
+  },
+ }
+ const opened = await api.openRegisteredEmployeePatientDeviceAccess(trusted, employee, patient)
+ assert.equal(opened.gatewayBaseUrl, remoteOrigin)
+ assert.deepEqual(contact, [{ did: remoteProvider, context: route, baseUrl: remoteOrigin }])
+ await assert.rejects(api.openRegisteredEmployeePatientDeviceAccess(trusted, employee,
+  patient.replace(':cds-CA-BC:', ':cds-CA-ON:')), api.RegisteredEmployeeDraftRequesterDeniedError)
+ await assert.rejects(api.openRegisteredEmployeePatientDeviceAccess({
+  ...trusted, patientIndexGateways: [{ baseUrl: remoteOrigin + '/gateway', ...route }],
+ }, employee, patient), api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(contact.length, 1)
+ await assert.rejects(opened.requestClinicalAssignment('associate'), { status: 403 })
+ const [request] = requests
+ assert.equal(new URL(request.url).origin, remoteOrigin)
+ assert.equal(request.redirect, 'error')
+ assert.equal(decodeJwt(request.message.body.client_assertion).aud, request.url)
+ assert.equal(decodeJwt(request.message.body.vp_token).aud, remoteProvider)
+ assert.equal(request.message.body.sub, profile.actorDid)
+ await vault.delete(collections.profiles, profile.id)
+ await assert.rejects(opened.requestClinicalAssignment('associate'), api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(requests.length, 1)
 })
 test('does not turn an unconsumed invitation into employee authority',async()=>{
  const s=await setup(),resolve=need(),{consumedEnrollments:_consumed,...pending}=s.grant
