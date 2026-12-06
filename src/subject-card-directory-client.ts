@@ -261,8 +261,11 @@ function searchBundle(type: string, claims: Readonly<Record<string, unknown>>): 
 function registeredAlias(value:string,provider:string,context:SosGatewayRouteContext):boolean{
   if(/[\s?#]/u.test(value))return false
   if(value.startsWith(`${provider}:card:`)&&value.length>provider.length+6)return true
-  // A printed human card has its own namespace. The signed index row binds it to the canonical subject.
-  return !isAnimalSector(context.sector)&&value.startsWith('did:web:')&&Boolean(parsePrintedHumanCardLocator(value))
+  // Printed card namespaces can differ from the index. The signed index row binds the alias to the canonical subject.
+  if(!value.startsWith('did:web:'))return false
+  return isAnimalSector(context.sector)
+    ? parseAnimalCardDidWeb(value)?.cardDid===value
+    : Boolean(parsePrintedHumanCardLocator(value))
 }
 function assertRegisteredSubject(claims:Readonly<Record<string,unknown>>,id:unknown,alias:string,provider:string,context:SosGatewayRouteContext):void{
   if(!registeredAlias(alias,provider,context))throw new Error('registered_directory_subject_binding_invalid')

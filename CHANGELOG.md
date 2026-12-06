@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accept a checksum-valid printed veterinary card from a signed index directory when its public card host differs from the index host. Verify the canonical patient DID against the index and record identifier before using the alias in a protected session.
 - Bind Demo emergency device grants to the authenticated peer and exact patient, and retain clinic assignment history for authorized monitoring reads.
 - Share the audited Break Glass consent and controller-notice lifecycle across provider runtimes.
 
