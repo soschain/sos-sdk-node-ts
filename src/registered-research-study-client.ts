@@ -136,7 +136,7 @@ export class RegisteredResearchStudyClient {
 
   async requestPatientDeviceObservationAccess(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
     return this.requestPatientDeviceGrant(
-      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant), pollOptions,
+      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant), pollOptions, 'observation-read',
     )
   }
 
@@ -178,8 +178,8 @@ export class RegisteredResearchStudyClient {
       && /^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(prefix.length))
   }
 
-  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' = 'delegated') {
-    const resolvePrintedCard = authority === 'clinical-assignment' && isPrintedPatientCardDid(subjectDid)
+  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' | 'observation-read' = 'delegated') {
+    const resolvePrintedCard = authority !== 'delegated' && isPrintedPatientCardDid(subjectDid)
     if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
       || (!resolvePrintedCard && !this.isIndexedPatient(subjectDid))) throw invalidPatientDeviceGrant()
     const { token, claims, vpToken, grantReference, grantScope } = await this.requestGrant({
@@ -246,10 +246,12 @@ export class RegisteredResearchStudyClient {
     if (typeof grantReference !== 'string' || (input.resolvePrintedCard && !this.isIndexedPatient(grantReference))) throw invalid()
     let grantScope = scope
     if (input.resolvePrintedCard) {
-      const [capability, query] = scope.split('?')
-      const parameters = new URLSearchParams(query)
-      parameters.set('subject', grantReference)
-      grantScope = `${capability}?${parameters}`
+      grantScope = scope.split(/\s+/u).map(item => {
+        const [capability, query] = item.split('?')
+        const parameters = new URLSearchParams(query)
+        parameters.set('subject', grantReference)
+        return `${capability}?${parameters}`
+      }).join(' ')
     }
     if (envelope?.jti !== thid || typeof token !== 'string' || body?.token_type !== 'Bearer'
       || body.subject !== grantReference || body.scope !== grantScope) throw invalid()

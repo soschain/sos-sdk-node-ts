@@ -51,6 +51,7 @@ test('signs a registered employee presentation and rejects a token for another s
  const cardDid=SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD.find(card=>card.subjectKind==='human').uhcId
  const patientDid=`${providerDid}:individual:multibase:example-device-patient`
  let returnedCardSubject=patientDid
+ let returnedDevice
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
@@ -80,13 +81,18 @@ test('signs a registered employee presentation and rejects a token for another s
    const requested=packets.find(packet=>packet.thid===message.thid).body
    const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
    const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
-   const [requestedCapability, requestedQuery]=requested.scope.split('?')
+   const [, requestedQuery]=requested.scope.split(/\s+/u)[0].split('?')
    const parameters=new URLSearchParams(requestedQuery)
    const requestedSubject=parameters.get('subject')
    const target=clinical ? requestedSubject===cardDid ? returnedCardSubject : requestedSubject : reference
-   if (requestedSubject===cardDid) parameters.set('subject',target)
    const targetScope=clinical ? requestedSubject===cardDid
-    ? `${requestedCapability}?${parameters}` : requested.scope : scope
+    ? requested.scope.split(/\s+/u).map(item=>{
+      const [head,query]=item.split('?')
+      const filters=new URLSearchParams(query)
+      filters.set('subject',target)
+      if(returnedDevice&&filters.has('device'))filters.set('device',returnedDevice)
+      return `${head}?${filters}`
+     }).join(' ') : requested.scope : scope
    const emergency=requested.break_glass
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
     ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
@@ -146,11 +152,21 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.equal(packets.at(-1).body.scope,assignmentPrefix+new URLSearchParams({subject:cardDid}))
  assert.equal(cardGrant.subjectDid,patientDid)
  assert.equal(cardGrant.scope,assignmentPrefix+new URLSearchParams({subject:patientDid}))
+ const forDevice=(subject)=>`${buildScopeSmartCompositionAccess({subjectDid:subject,sections:[HealthcareCoreSections.MedicalDevices.attributeValue],accessVerb:'r'})} organization/Observation.r?${new URLSearchParams({subject,device:`Device/${safe.wearableUuid}`})}`
+ const cardReading=await responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`)
+ assert.equal(packets.at(-1).body.scope,forDevice(cardDid))
+ assert.equal(cardReading.subjectDid,patientDid)
+ assert.equal(cardReading.scope,forDevice(patientDid))
+ returnedDevice=`Device/${safe.resourceUuid}`
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
+ returnedDevice=undefined
  const previousRequests=packets.length
  await assert.rejects(responder.requestPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ await assert.rejects(responder.requestPatientDeviceObservationWithdrawal(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
  assert.equal(packets.length,previousRequests)
  returnedCardSubject=`${safe.subjectCardProviders.humanIndexDid}:individual:multibase:foreign-device-patient`
  await assert.rejects(responder.requestClinicalPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
  returnedCardSubject=patientDid
  const emergency={subjectKind:'human',reasonCode:'life-threatening',incidentId,justification:'Immediate assistance for a life-threatening incident.'}
  const emergencyGrant=await responder.requestPatientDeviceEmergencyAccess(patientDid,emergency)

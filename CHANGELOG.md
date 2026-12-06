@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept trusted printed cards for routine device reads and verify that the issued grant retains the exact device and read scopes for the indexed patient.
+
 - Carry a device-specific withdrawal capability in the Demo monitoring response alongside read-only clinic readings.
 - Accept printed cards in registered Break Glass requests and verify that the issuing index signs the same read-only emergency scope for its canonical patient.
 
