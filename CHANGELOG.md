@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-06
+
 - Accept trusted printed cards for routine device reads and verify that the issued grant retains the exact device and read scopes for the indexed patient.
 
 - Carry a device-specific withdrawal capability in the Demo monitoring response alongside read-only clinic readings.
