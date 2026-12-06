@@ -11,6 +11,7 @@ import type {RegisteredProfileRecord} from 'sos-data-utils-ts/registered-profile
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {resolveRegisteredDidWebKeys} from './registered-did-keys.js'
 import {buildHostScopedDidDocumentUrl} from './secure-organization-registration.js'
+import {isHostCoverageScope} from './organization-registration-client.js'
 import type {EmployeeActivationGrant} from 'sos-data-utils-ts/employee-routing'
 import {employeeActivationGrantMatchesContact} from './employee-activation-grant.js'
 import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter,gatewayResponseEntries,type VerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
@@ -242,7 +243,7 @@ export class WorkforceClient{
    this.administrationIdentity=Object.freeze({issuerDid:options.issuerDid,providerDid:options.providerDid,tenantIssuer:options.tenantIssuer,clientId:options.clientId,dcrResponseIssuer:options.dcrResponseIssuer,ctx:Object.freeze({...options.ctx})})
    if(options.hostRegistry){
     const host=options.hostRegistry
-    if(!text(host.hostDid).startsWith('did:web:')||!/^\p{L}{2}(?:-[A-Za-z0-9]{1,3})?$/u.test(host.jurisdiction)
+    if(!text(host.hostDid).startsWith('did:web:')||!isHostCoverageScope(host.jurisdiction)
      ||!['test','local-network','test-network','network'].includes(host.hostNetwork)||!text(host.responseIssuer)
      ||host.secureTransportAdapter?.gatewayDid!==host.hostDid)throw new TypeError('workforce_host_registry_context_invalid')
     this.hostRegistry=Object.freeze({...host,secureTransportAdapter:Object.freeze({...host.secureTransportAdapter})})

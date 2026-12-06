@@ -1,11 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { verifyPinnedJwt } from 'antifraud-data-utils-ts/clearing-house'
 import { CryptographyService, type PublicJwk } from 'antifraud-data-utils-ts/cryptography'
-import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes } from 'fhir-data-utils-ts'
+import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes, ResourceTypesFhirR4 } from 'fhir-data-utils-ts'
 import { buildFhirParametersResourceFromSearchParams } from 'fhir-data-utils-ts/fhir-parameters'
 import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
 import { buildScopeSmartCompositionAccess } from 'sos-data-utils-ts/consent-smart-scopes'
+import { DataspaceSectors } from 'sos-data-utils-ts/dataspace-sectors'
+import { buildPatientDeviceObservationScope, isPrintedPatientCardDid } from './registered-patient-device-scope.js'
 import { HealthcareCoreSections } from 'sos-data-utils-ts/healthcare-sections'
 import type { IncidentDeviceRead } from 'sos-data-utils-ts/incident-device-observation'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
@@ -36,6 +38,17 @@ type Options = Readonly<{
 
 const invalidGrant = () => new Error('registered_research_study_grant_invalid')
 const invalidIncidentGrant = () => new Error('registered_incident_device_grant_invalid')
+const invalidPatientDeviceGrant = () => new Error('registered_patient_device_grant_invalid')
+const employeeAssurance = 'urn:antifraud:acr:openid4vp:employee'
+const deviceOperations = { list: 'r', associate: 'c', disassociate: 'u' } as const
+export type PatientDeviceAccessOperation = keyof typeof deviceOperations
+export type PatientDeviceEmergencyRequest = Readonly<{
+  incidentId: string
+  justification: string
+} & (
+  { subjectKind: 'human'; reasonCode: 'life-threatening' | 'serious-imminent-harm' | 'unconscious-or-incapacitated' }
+  | { subjectKind: 'animal'; reasonCode: 'animal-emergency' }
+)>
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const cryptography = new CryptographyService({
@@ -106,6 +119,80 @@ export class RegisteredResearchStudyClient {
     return { status: 'fetched' as const, accessToken: token, studyReference: reference, scope }
   }
 
+  /** Obtains one patient-scoped medical-device permission for a server-owned request. */
+  async requestPatientDeviceAccess(subjectDid: string, operation: PatientDeviceAccessOperation, pollOptions?: PollOptions) {
+    if (!Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
+    const section = HealthcareCoreSections.MedicalDevices.attributeValue
+    const scope = `organization/Composition.${deviceOperations[operation]}?${new URLSearchParams({ subject: subjectDid, section })}`
+    return this.requestPatientDeviceGrant(subjectDid, scope, pollOptions)
+  }
+
+  /** Requests assignment authority for the employee's organization equipment. */
+  async requestClinicalPatientDeviceAccess(subjectDid: string, operation: PatientDeviceAccessOperation, pollOptions?: PollOptions) {
+    if (!Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
+    const scope = `organization/${ResourceTypesFhirR4.DeviceUseStatement}.${deviceOperations[operation]}?${new URLSearchParams({ subject: subjectDid })}`
+    return this.requestPatientDeviceGrant(subjectDid, scope, pollOptions, 'clinical-assignment')
+  }
+
+  async requestPatientDeviceObservationAccess(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
+    return this.requestPatientDeviceGrant(
+      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant), pollOptions, 'observation-read',
+    )
+  }
+
+  async requestPatientDeviceObservationWithdrawal(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
+    return this.requestPatientDeviceGrant(
+      subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant, 'withdraw'), pollOptions,
+    )
+  }
+
+  /** Requests audited read access for one incident and patient. The bearer stays with the server caller. */
+  async requestPatientDeviceEmergencyAccess(subjectDid: string, input: PatientDeviceEmergencyRequest, pollOptions?: PollOptions) {
+    const { incidentId, subjectKind, reasonCode } = input
+    const justification = input.justification.trim()
+    const sector = subjectKind === 'animal' ? DataspaceSectors.AnimalCare : DataspaceSectors.HealthCare
+    const resolvePrintedCard = isPrintedPatientCardDid(subjectDid)
+    if (this.options.ctx.sector !== sector || (!resolvePrintedCard && !this.isIndexedPatient(subjectDid))
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u.test(incidentId)
+      || justification.length < 10 || justification.length > 500) throw invalidPatientDeviceGrant()
+    const breakGlass = { incidentId, subjectKind, reasonCode, justification } as PatientDeviceEmergencyRequest
+    const scope = buildScopeSmartCompositionAccess({ subjectDid, sections: ['*'] })
+    const { token, claims, vpToken, grantReference, grantScope } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.EmergencyTreatment, scope, reference: subjectDid,
+      invalid: invalidPatientDeviceGrant, breakGlass, resolvePrintedCard,
+    }, pollOptions)
+    const { emergency_consent_id: emergencyConsentId, break_glass_authorization_id: authorizationId,
+      emergency_consent_expires_at: consentExpiresAt, exp: expiresAt } = claims
+    if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.vp_token !== vpToken
+      || claims.emergency !== true || claims.break_glass_incident_id !== incidentId
+      || typeof emergencyConsentId !== 'string' || !emergencyConsentId.trim()
+      || typeof authorizationId !== 'string' || !authorizationId.trim()
+      || typeof expiresAt !== 'number' || typeof consentExpiresAt !== 'string'
+      || !(Date.parse(consentExpiresAt) >= expiresAt * 1000)) throw invalidPatientDeviceGrant()
+    return { accessToken: token, subjectDid: grantReference, scope: grantScope, expiresAt, emergencyConsentId, authorizationId }
+  }
+
+  private isIndexedPatient(subjectDid: string) {
+    const prefix = `${this.options.providerDid}:individual:multibase:`
+    return /^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) && subjectDid.startsWith(prefix)
+      && /^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(prefix.length))
+  }
+
+  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' | 'observation-read' = 'delegated') {
+    const resolvePrintedCard = authority !== 'delegated' && isPrintedPatientCardDid(subjectDid)
+    if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
+      || (!resolvePrintedCard && !this.isIndexedPatient(subjectDid))) throw invalidPatientDeviceGrant()
+    const { token, claims, vpToken, grantReference, grantScope } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant, resolvePrintedCard,
+    }, pollOptions)
+    if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.emergency === true
+      || claims.break_glass_incident_id !== undefined || claims.vp_token !== vpToken) throw invalidPatientDeviceGrant()
+    if (authority === 'clinical-assignment' ? claims.consent_ids !== undefined
+      : !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
+        || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidPatientDeviceGrant()
+    return { accessToken: token, subjectDid: grantReference, scope: grantScope }
+  }
+
   /** The Gateway checks the incident and its current sharing revision for every reading. */
   async readIncidentHeartRate(input: IncidentDeviceRead, signal?: AbortSignal) {
     if (this.options.ctx.sector !== 'health-care' || !/^did:web:[^\s/?#]{1,1015}$/u.test(input.subjectDid)
@@ -131,7 +218,8 @@ export class RegisteredResearchStudyClient {
   }
 
   private async requestGrant(input: Readonly<{
-    purpose: string; scope: string; reference: string; invalid(): Error;
+    purpose: string; scope: string; reference: string; invalid(): Error; breakGlass?: PatientDeviceEmergencyRequest;
+    resolvePrintedCard?: boolean;
   }>, pollOptions?: PollOptions) {
     const { purpose, scope, reference, invalid } = input
     const { actorDid, clientId, providerDid, role } = this.options
@@ -148,25 +236,36 @@ export class RegisteredResearchStudyClient {
     const result = await this.transport.exchange(path, {
       thid, jti: thid, iss: actorDid, aud: audience, client_id: clientId,
       body: { client_id: clientId, sub: actorDid, id_token: this.options.bearerToken, client_assertion: assertion,
-        client_assertion_type: 'private_key_jwt', vp_token: vpToken, acr_values: 'urn:antifraud:acr:openid4vp:employee',
-        purpose, scope, expires_in: 300, token_type: 'Bearer' },
+        client_assertion_type: 'private_key_jwt', vp_token: vpToken, acr_values: employeeAssurance,
+        purpose, scope, expires_in: 300, token_type: 'Bearer', ...(input.breakGlass && { break_glass: input.breakGlass }) },
     }, providerDid, pollOptions)
     const envelope = object(result.poll.body)
     const body = object(envelope?.body)
     const token = body?.access_token
+    const grantReference = input.resolvePrintedCard ? body?.subject : reference
+    if (typeof grantReference !== 'string' || (input.resolvePrintedCard && !this.isIndexedPatient(grantReference))) throw invalid()
+    let grantScope = scope
+    if (input.resolvePrintedCard) {
+      grantScope = scope.split(/\s+/u).map(item => {
+        const [capability, query] = item.split('?')
+        const parameters = new URLSearchParams(query)
+        parameters.set('subject', grantReference)
+        return `${capability}?${parameters}`
+      }).join(' ')
+    }
     if (envelope?.jti !== thid || typeof token !== 'string' || body?.token_type !== 'Bearer'
-      || body.subject !== reference || body.scope !== scope) throw invalid()
+      || body.subject !== grantReference || body.scope !== grantScope) throw invalid()
     const { algorithm, resolveSigningJwk } = this.options.smartTokenVerification
     const key = await resolveSigningJwk(providerDid)
     if (!('alg' in key) || key.alg !== algorithm) throw invalid()
     const now = this.now()
     const claims = await verifyPinnedJwt(token, { keys: [key] }, providerDid, now, { audience: providerDid, cryptography })
     if (claims.aud !== providerDid || claims.sub !== actorDid || claims.client_id !== clientId
-      || claims.purpose !== purpose || claims.scope !== scope
+      || claims.purpose !== purpose || claims.scope !== grantScope
       || typeof claims.jti !== 'string' || !claims.jti || typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat)
       || claims.iat < issuedAt - 60 || typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp)
       || claims.exp > claims.iat + 300) throw invalid()
-    return { token, claims }
+    return { token, claims, vpToken, grantReference, grantScope }
   }
 
   private now() {

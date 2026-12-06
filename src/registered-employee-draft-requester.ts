@@ -4,9 +4,11 @@ import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb,normalizeActorConta
 import type {RegisteredEmployeeDraftRequester} from 'sos-data-utils-ts/registered-employee-draft-requester-contract'
 import {EmployeeActivationGrantVersions} from 'sos-data-utils-ts/employee-routing'
 import {PROFILE_SECRET_ENVELOPE_VERSION} from 'sos-data-utils-ts/server-profile-secret-contract'
+import {createHostedDidWeb} from 'sos-data-utils-ts/hosted-did'
+import {getProviderDidFromSubjectDid} from 'sos-data-utils-ts/individual-did-routing'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
-import type {AppInfo,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
+import type {AppInfo,PollOptions,RouteContext} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {IncidentDeviceRead} from 'sos-data-utils-ts/incident-device-observation'
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
@@ -14,8 +16,10 @@ import {employeeActivationGrantMatchesContact} from './employee-activation-grant
 import {openServerProfileCustodyKeys} from './server-profile-custody-keys.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
-import {RegisteredResearchStudyClient} from './registered-research-study-client.js'
+import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
+import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
+import type {PortableProfessionalProvider} from './portable-professional-evidence.js'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {own,text,pick,fingerprint,revision,profileFields,sessionFields,StoredProfileStateInvalidError} from './stored-profile-state.js'
 
@@ -64,7 +68,9 @@ export async function resolveRegisteredEmployeeDraftRequester(options:Registered
 }
 
 type RegisteredEmployeeGatewayOptions=RegisteredEmployeeDraftRequesterOptions&Readonly<{
- resolveGateway(providerDid:string,route:RouteContext):Readonly<{
+ /** Server-enrolled patient index routes. Workforce admission and custody stay on the home host. */
+ patientIndexGateways?: readonly PortableProfessionalProvider[]
+ resolveGateway(providerDid:string,route:RouteContext,baseUrl:string):Readonly<{
   resolveRecipientJwk(did:string):Promise<Readonly<Record<string,unknown>>>
   resolveGatewaySigningJwk(did:string):Promise<PublicJwk>
   smartTokenVerification:Readonly<{algorithm:RegisteredSmartTokenAlgorithm;resolveSigningJwk(did:string):Promise<PublicJwk>}>
@@ -75,20 +81,23 @@ type RegisteredEmployeeGatewayOptions=RegisteredEmployeeDraftRequesterOptions&Re
 
 async function openRegisteredEmployeeGateway(
  options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+ target?: Readonly<{providerDid:string;routeContext:RouteContext;baseUrl?:string}>,
 ){
  const {idToken,...profileInput}=input
  const {identity,custody,walletKeyDerivationId,seed,publicJwks,check,clinicalCreatorBinding}=await resolveCustody(options,profileInput)
- const {actorDid,providerDid,routeContext,clientId,recordedRole}=identity
- const gateway=options.resolveGateway(providerDid,routeContext)
+ const {actorDid,clientId,recordedRole}=identity
+ const {providerDid,routeContext}=target??identity
+ const gatewayBaseUrl=target?.baseUrl??options.gatewayBaseUrl
+ const gateway=options.resolveGateway(providerDid,routeContext,gatewayBaseUrl)
  const {wallet,context}=await openRegisteredCommunicationWallet({walletKeyDerivationId,unlockedWalletSeed:seed,
   registeredPublicJwks:publicJwks,resolveRecipientJwk:gateway.resolveRecipientJwk})
  const secureTransportAdapter=createVerifiedGatewaySecureAdapter({gatewayDid:providerDid,
   pack:message=>wallet.packForRecipientWithContext(message,providerDid,{context}),decrypt:packed=>wallet.unpackWithContext(packed,{context}),
   resolveGatewaySigningJwk:gateway.resolveGatewaySigningJwk,errorPrefix:'registered_research_study'})
- const client=new RegisteredResearchStudyClient({baseUrl:options.gatewayBaseUrl,ctx:routeContext,actorDid,providerDid,clientId,
+ const client=new RegisteredResearchStudyClient({baseUrl:gatewayBaseUrl,ctx:routeContext,actorDid,providerDid,clientId,
   role:recordedRole,bearerToken:idToken,secureTransportAdapter,smartTokenVerification:gateway.smartTokenVerification,appInfo:gateway.appInfo,
   signClientAssertion:custody.signClientAssertion,signIdentityPresentationJws:custody.signIdentityPresentationJws,now:options.now,fetchImpl:options.fetchImpl})
- return {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check}
+ return {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check,gatewayBaseUrl}
 }
 
 /** Reuses the admitted employee's exact PIN-bound custody and rechecks it before returning a study grant. */
@@ -117,6 +126,64 @@ export async function openRegisteredEmployeeIncidentDevice(
  const {client,check}=await openRegisteredEmployeeGateway(options,input)
  return Object.freeze({
   readIncidentHeartRate: (request:IncidentDeviceRead, signal?:AbortSignal) => check(() => client.readIncidentHeartRate(request, signal)),
+ })
+}
+
+/** Selects the exact index on the enrollment host or from a server-owned route. */
+export async function openRegisteredEmployeePatientDeviceAccess(
+ options: RegisteredEmployeeGatewayOptions,
+ input: RegisteredEmployeeDraftRequesterInput & Readonly<{idToken:string}>,
+ patientDid: string,
+ verifiedCardProviderDid?: string,
+) {
+ const subjectDid=text(patientDid,1024)
+ const printedCard=isPrintedPatientCardDid(subjectDid)
+ if (printedCard !== (verifiedCardProviderDid !== undefined)) throw denied()
+ const patientProvider=printedCard ? text(verifiedCardProviderDid,1024) : getProviderDidFromSubjectDid(subjectDid)
+ let authority=text(options.hostAuthorityDid)
+ let baseUrl: string | undefined
+ if (printedCard || !patientProvider.startsWith(authority + ':')) {
+  for (const candidate of options.patientIndexGateways ?? []) {
+   if (!URL.canParse(candidate.baseUrl)) continue
+   const url = new URL(candidate.baseUrl)
+   const loopback = url.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(url.hostname)
+   if ((!loopback && url.protocol !== 'https:') || url.pathname !== '/' || url.username || url.password || url.search || url.hash) continue
+   const candidateAuthority = buildAuthorityDidWeb({authority:url.origin})
+   const candidateDid = createHostedDidWeb(candidateAuthority, candidate.tenantId, {
+    version:'v1', jurisdiction:candidate.jurisdiction, sector:candidate.sector,
+   })
+   if (candidateDid === patientProvider) {
+    authority = candidateAuthority
+    baseUrl = url.origin
+    break
+   }
+  }
+  if (!baseUrl) throw denied()
+ }
+ namespace(patientProvider,authority)
+ const [tenantId,coverage,version,sector,extra]=patientProvider.slice(authority.length+1).split(':')
+ if(!tenantId||!coverage?.startsWith('cds-')||!sector||version!=='v1'||extra!==undefined)throw denied()
+ const routeContext={tenantId,jurisdiction:coverage.slice('cds-'.length),sector}
+ const providerDid=createHostedDidWeb(authority,tenantId,{version,jurisdiction:routeContext.jurisdiction,sector})
+ if (providerDid !== patientProvider) throw denied()
+ if (!printedCard) {
+  const subjectPrefix = `${providerDid}:individual:multibase:`
+  if (!subjectDid.startsWith(subjectPrefix) || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(subjectPrefix.length))) throw denied()
+ }
+ const {client,check,gatewayBaseUrl}=await openRegisteredEmployeeGateway(options,input,{providerDid,routeContext,baseUrl})
+ return Object.freeze({
+  gatewayBaseUrl:new URL(gatewayBaseUrl).origin,
+  routeContext:Object.freeze({...routeContext}),
+  requestAccess: (operation:PatientDeviceAccessOperation,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceAccess(subjectDid,operation,pollOptions)),
+  requestClinicalAssignment: (operation:PatientDeviceAccessOperation,pollOptions?:PollOptions) =>
+   check(()=>client.requestClinicalPatientDeviceAccess(subjectDid,operation,pollOptions)),
+  requestEmergencyRead: (request:PatientDeviceEmergencyRequest,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceEmergencyAccess(subjectDid,request,pollOptions)),
+  requestObservationAccess: (deviceReference:string,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceObservationAccess(subjectDid,deviceReference,pollOptions)),
+  requestObservationWithdrawal: (deviceReference:string,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceObservationWithdrawal(subjectDid,deviceReference,pollOptions)),
  })
 }
 

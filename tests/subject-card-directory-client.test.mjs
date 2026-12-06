@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import test from 'node:test'
+import { REPOSITORY_SAFE_EXAMPLES as safe } from 'sos-data-utils-ts/repository-privacy'
+import { buildIndividualDidWeb, buildSecureIdValueIndividual } from 'sos-data-utils-ts/hosted-did'
+import { SecureIdTypesIndividual } from 'sos-data-utils-ts/identity-identifiers'
 
 import { SosGatewaySubjectDirectoryClient } from '../dist/subject-card-directory-client.js'
 
@@ -13,6 +16,37 @@ const ROUTE_CONTEXT = Object.freeze({
 })
 
 const polled = (data) => ({ status: 200, body: { body: { data } } })
+
+test('binds a separately hosted printed veterinary card to its signed index identity', async () => {
+  const providerDid = safe.subjectCardProviders.animalIndexDid
+  const secureIdTypeIndividual = SecureIdTypesIndividual.Uuid
+  const canonicalSubject = provider => buildIndividualDidWeb({
+    providerDidWeb: provider, secureIdTypeIndividual,
+    secureIdValueIndividual: buildSecureIdValueIndividual({ secureIdTypeIndividual, privateIdValueIndividual: safe.resourceUuid }),
+  })
+  const opens = (alias, subjectDid) => new SosGatewaySubjectDirectoryClient({
+    baseUrl: safe.httpsBaseUrl,
+    registeredExchange: async path => path.includes('/License/') ? polled([]) : polled([{
+      resource: { resourceType: 'Bundle', entry: [{ resource: { id: safe.resourceUuid, meta: { claims: {
+        'org.schema.Organization.sameAs': alias,
+        'org.schema.Organization.did': subjectDid,
+        'org.schema.Organization.owner.telephone': safe.phoneE164,
+        'org.schema.Organization.additionalType': 'animal',
+      } } } }] },
+    }]),
+  }).listAuthorizedIndividualSubjects(ROUTE_CONTEXT, {
+    expectedProviderDid: providerDid, verifiedContact: { telephone: safe.phoneE164 },
+  })
+
+  const patient = canonicalSubject(providerDid)
+  const printedCardDid = CARD_DID.replace(/^did:web:[^:]+/u, `did:web:animal.${safe.domain}`)
+  assert.notEqual(printedCardDid.split(':')[2], providerDid.split(':')[2])
+  const results = await opens(printedCardDid, patient)
+  assert.deepEqual(results.map(record => [record.subjectDid, record.subjectClaims['org.schema.Organization.did'], record.role]),
+    [[printedCardDid, patient, 'RESPRSN']])
+  await assert.rejects(opens(printedCardDid, canonicalSubject(safe.subjectCardProviders.humanIndexDid)), /canonical_binding_invalid/)
+  assert.deepEqual(await opens(`${printedCardDid.slice(0, -1)}${printedCardDid.endsWith('0') ? '1' : '0'}`, patient), [])
+})
 
 test('drives the real asynchronous SOS GW directory protocol over HTTP and matches one indexed sameAs alias', async () => {
   const requests = []

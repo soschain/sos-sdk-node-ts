@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import {createPublicKey,generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto'
 import test from 'node:test'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
+import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fixtures'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
-import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes} from 'fhir-data-utils-ts'
+import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes,ResourceTypesFhirR4} from 'fhir-data-utils-ts'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from '../dist/registered-gateway-transport.js'
 import {openServerProfileCustodyKeys} from '../dist/server-profile-custody-keys.js'
@@ -44,6 +45,13 @@ test('signs a registered employee presentation and rejects a token for another s
  }
  let foreign=false
  let permitIncidentToken=true
+ let deviceEmergency=false
+ let emergencyIncidentOverride
+ let unexpectedAssignmentConsent=false
+ const cardDid=SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD.find(card=>card.subjectKind==='human').uhcId
+ const patientDid=`${providerDid}:individual:multibase:example-device-patient`
+ let returnedCardSubject=patientDid
+ let returnedDevice
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
@@ -65,16 +73,37 @@ test('signs a registered employee presentation and rejects a token for another s
     const response=await gateway.packForRecipientWithContext({thid:message.thid,iss:providerDid,aud:actorDid,body:{data:[]}},actorDid,{context:gatewayContext})
     return Response.json({response})
    }
-   const incident=path.includes('/health-care/')
-   const requestedRoute=incident?incidentContext:ctx
+   const clinicalSector=['health-care','animal-care','animal-tech'].find(sector=>path.includes(`/${sector}/`))
+   const clinical=Boolean(clinicalSector)
+   const requestedRoute=clinical?{...incidentContext,sector:clinicalSector}:ctx
    assert.equal(path,`/${requestedRoute.tenantId}/cds-${requestedRoute.jurisdiction}/v1/${requestedRoute.sector}/identity/openid/smart/${message.body?'token':'token-response'}`)
    if(message.body){packets.push(message);return new Response('{}',{status:202})}
-   const targetScope=incident?incidentScope:scope
+   const requested=packets.find(packet=>packet.thid===message.thid).body
+   const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
+   const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
+   const [, requestedQuery]=requested.scope.split(/\s+/u)[0].split('?')
+   const parameters=new URLSearchParams(requestedQuery)
+   const requestedSubject=parameters.get('subject')
+   const target=clinical ? requestedSubject===cardDid ? returnedCardSubject : requestedSubject : reference
+   const targetScope=clinical ? requestedSubject===cardDid
+    ? requested.scope.split(/\s+/u).map(item=>{
+      const [head,query]=item.split('?')
+      const filters=new URLSearchParams(query)
+      filters.set('subject',target)
+      if(returnedDevice&&filters.has('device'))filters.set('device',returnedDevice)
+      return `${head}?${filters}`
+     }).join(' ') : requested.scope : scope
+   const emergency=requested.break_glass
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
-    ...(incident?{ledger_verified:permitIncidentToken,consent_ids:[safe.resourceUuid]}:{study:foreign?'ResearchStudy/other':reference}),
-    purpose:incident?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
+    ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
+     acr:requested.acr_values,vp_token:requested.vp_token,...(device&&deviceEmergency?{emergency:true}:{})}
+     :{study:foreign?'ResearchStudy/other':reference}),
+    ...(emergency?{emergency:true,break_glass_incident_id:emergencyIncidentOverride??emergency.incidentId,
+     break_glass_authorization_id:safe.resourceUuid,emergency_consent_id:safe.wearableUuid,
+     emergency_consent_expires_at:new Date((now+3_600)*1000).toISOString()}:{}),
+    purpose:clinical?requested.purpose:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
    const response=await gateway.packForRecipientWithContext({jti:message.thid,thid:message.thid,iss:providerDid,aud:actorDid,body:{
-    access_token,token_type:'Bearer',subject:incident?subjectDid:reference,scope:targetScope,
+    access_token,token_type:'Bearer',subject:target,scope:targetScope,
    }},actorDid,{context:gatewayContext})
    return Response.json({response})
   },
@@ -116,4 +145,78 @@ test('signs a registered employee presentation and rejects a token for another s
  permitIncidentToken=false
  await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),/registered_incident_device_grant_invalid/u)
  assert.equal(incidentReads.length,1)
+
+ permitIncidentToken=true
+ const cardGrant=await responder.requestClinicalPatientDeviceAccess(cardDid,'list')
+ const assignmentPrefix=`organization/${ResourceTypesFhirR4.DeviceUseStatement}.r?`
+ assert.equal(packets.at(-1).body.scope,assignmentPrefix+new URLSearchParams({subject:cardDid}))
+ assert.equal(cardGrant.subjectDid,patientDid)
+ assert.equal(cardGrant.scope,assignmentPrefix+new URLSearchParams({subject:patientDid}))
+ const forDevice=(subject)=>`${buildScopeSmartCompositionAccess({subjectDid:subject,sections:[HealthcareCoreSections.MedicalDevices.attributeValue],accessVerb:'r'})} organization/Observation.r?${new URLSearchParams({subject,device:`Device/${safe.wearableUuid}`})}`
+ const cardReading=await responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`)
+ assert.equal(packets.at(-1).body.scope,forDevice(cardDid))
+ assert.equal(cardReading.subjectDid,patientDid)
+ assert.equal(cardReading.scope,forDevice(patientDid))
+ returnedDevice=`Device/${safe.resourceUuid}`
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
+ returnedDevice=undefined
+ const previousRequests=packets.length
+ await assert.rejects(responder.requestPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ await assert.rejects(responder.requestPatientDeviceObservationWithdrawal(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
+ assert.equal(packets.length,previousRequests)
+ returnedCardSubject=`${safe.subjectCardProviders.humanIndexDid}:individual:multibase:foreign-device-patient`
+ await assert.rejects(responder.requestClinicalPatientDeviceAccess(cardDid,'list'),/registered_patient_device_grant_invalid/u)
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(cardDid,`urn:uuid:${safe.wearableUuid}`),/registered_patient_device_grant_invalid/u)
+ returnedCardSubject=patientDid
+ const emergency={subjectKind:'human',reasonCode:'life-threatening',incidentId,justification:'Immediate assistance for a life-threatening incident.'}
+ const emergencyGrant=await responder.requestPatientDeviceEmergencyAccess(patientDid,emergency)
+ assert.equal(emergencyGrant.subjectDid,patientDid)
+ assert.equal(emergencyGrant.emergencyConsentId,safe.wearableUuid)
+ assert.equal(packets.at(-1).body.scope,`organization/Composition.rs?${new URLSearchParams({subject:patientDid,section:'*'})}`)
+ assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.EmergencyTreatment)
+ assert.deepEqual(packets.at(-1).body.break_glass,emergency)
+ const printedEmergency=await responder.requestPatientDeviceEmergencyAccess(cardDid,emergency)
+ assert.equal(printedEmergency.subjectDid,patientDid)
+ assert.equal(printedEmergency.scope,emergencyGrant.scope)
+ assert.equal(packets.at(-1).body.scope,buildScopeSmartCompositionAccess({subjectDid:cardDid,sections:['*']}))
+ returnedCardSubject=`${safe.subjectCardProviders.humanIndexDid}:individual:multibase:foreign-device-patient`
+ await assert.rejects(responder.requestPatientDeviceEmergencyAccess(cardDid,emergency),/registered_patient_device_grant_invalid/u)
+ returnedCardSubject=patientDid
+ emergencyIncidentOverride='another-incident'
+ await assert.rejects(responder.requestPatientDeviceEmergencyAccess(patientDid,emergency),/registered_patient_device_grant_invalid/u)
+ emergencyIncidentOverride=undefined
+ const section=HealthcareCoreSections.MedicalDevices.attributeValue
+ for(const sector of ['health-care','animal-care','animal-tech']){
+  const clinicalClient=new sdk.RegisteredResearchStudyClient({...options,ctx:{...ctx,sector}})
+  for(const [operation,verb] of [['list','r'],['associate','c'],['disassociate','u']]){
+   const result=await clinicalClient.requestPatientDeviceAccess(patientDid,operation)
+   const expected=`organization/Composition.${verb}?${new URLSearchParams({subject:patientDid,section})}`
+   assert.equal(packets.at(-1).body.scope,expected)
+   assert.equal(result.scope,expected)
+   assert.equal(result.subjectDid,patientDid)
+   assert.match(result.accessToken,/^[^\s]+\.[^\s]+\.[^\s]+$/u)
+   const assignment=await clinicalClient.requestClinicalPatientDeviceAccess(patientDid,operation)
+   const clinicalScope=`organization/${ResourceTypesFhirR4.DeviceUseStatement}.${verb}?${new URLSearchParams({subject:patientDid})}`
+   assert.equal(packets.at(-1).body.scope,clinicalScope)
+   assert.equal(assignment.scope,clinicalScope)
+   assert.equal(assignment.subjectDid,patientDid)
+  }
+  const device=`Device/${safe.wearableUuid}`
+  const scope=`organization/Composition.r?${new URLSearchParams({subject:patientDid,section})} organization/Observation.r?${new URLSearchParams({subject:patientDid,device})}`
+  const grant=await clinicalClient.requestPatientDeviceObservationAccess(patientDid,`urn:uuid:${safe.wearableUuid}`)
+  assert.equal(grant.scope,scope)
+  assert.equal(packets.at(-1).body.scope,scope)
+  const withdrawalScope=scope.replace('organization/Observation.r?', 'organization/Observation.u?')
+  const withdrawal=await clinicalClient.requestPatientDeviceObservationWithdrawal(patientDid,`urn:uuid:${safe.wearableUuid}`)
+  assert.equal(withdrawal.scope,withdrawalScope)
+  assert.equal(packets.at(-1).body.scope,withdrawalScope)
+ }
+ const requests=packets.length
+ await assert.rejects(responder.requestPatientDeviceObservationAccess(patientDid,'Device/*'),/patient_device/u)
+ await assert.rejects(responder.requestPatientDeviceAccess(`did:web:foreign.example:individual:multibase:example-patient`,'list'),/patient_device/u)
+ assert.equal(packets.length,requests)
+ deviceEmergency=true
+ await assert.rejects(responder.requestPatientDeviceAccess(patientDid,'associate'),/patient_device/u)
+ unexpectedAssignmentConsent=true
+ await assert.rejects(responder.requestClinicalPatientDeviceAccess(patientDid,'associate'),/patient_device/u)
 })

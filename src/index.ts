@@ -19,6 +19,8 @@ export * from './subject-card-provider-catalog-client.js';
 export * from './transactional-vault.js';
 export * from './vault-passkey-store.js';
 export * from './portal-demo-exchange.js';
+export * from './portal-patient-device-vault.js';
+export * from './portal-patient-device-observation-vault.js';
 export * from './employee-activation-grant.js';
 export * from './portal-push-delivery.js';
 export * from './portal-web-push.js';

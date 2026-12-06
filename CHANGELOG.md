@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Accept trusted printed cards for routine device reads and verify that the issued grant retains the exact device and read scopes for the indexed patient.
+
+- Carry a device-specific withdrawal capability in the Demo monitoring response alongside read-only clinic readings.
+- Accept printed cards in registered Break Glass requests and verify that the issuing index signs the same read-only emergency scope for its canonical patient.
+
+- Accept a printed card for clinical device assignment when its verified provider matches a configured index. Verify the returned canonical patient and exact assignment scope before using the grant.
+- Bind registered employee device requests to an exact server-configured patient index and sign the request for that index while retaining workforce custody on the home host.
+
+- Send registered workforce orders to the configured host coverage scope, including UN M49 World (001), while retaining the organization's tenant jurisdiction.
+- Accept a checksum-valid printed veterinary card from a signed index directory when its public card host differs from the index host. Verify the canonical patient DID against the index and record identifier before using the alias in a protected session.
+- Bind Demo emergency device grants to the authenticated peer and exact patient, and retain clinic assignment history for authorized monitoring reads.
+- Share the audited Break Glass consent and controller-notice lifecycle across provider runtimes.
+
+- Request a patient- and incident-bound break-glass SMART read grant from current registered employee custody and verify the emergency audit claims before returning it to the server caller.
+- Keep Personal and organization equipment distinct in the Demo catalogue and recheck the stored assignment owner within the shared lifecycle transaction.
+- Request one standalone clinical assignment scope from registered workforce custody for organization equipment. Keep delegated observation and correction grants distinct.
+- Request exact device observation grants for registered controllers and employees while preserving the selected clinical session.
+- Request a separate Observation update grant for withdrawals from one registered patient and device.
+
+- Open exact patient medical-device permissions from the registered employee's custody. Bind listing, association and disassociation to the provider's verified SMART grant and the current employee profile.
+- Add a protected transactional vault adapter for patient device associations in portal Demo.
+- Retain encrypted device-observation withdrawal decisions and audit history in the authorized patient vault.
+- Check current registered workforce custody for patient device operations, including health care and veterinary assistants, independently of clinical-document authorship.
+
 ## 0.7.4 - 2026-12-03
 
 - Project a trusted emergency intake through current registered clinical

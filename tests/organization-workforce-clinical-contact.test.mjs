@@ -108,6 +108,25 @@ test('clinical author admission rejects nonclinical occupations despite an activ
  }
 })
 
+test('registered veterinary assistants can manage devices without clinical authorship and lose access on revocation',async()=>{
+ const f=await activateContact(),[seat]=await f.store.query(collection,{})
+ const role=HealthcareActorRoles.VeterinaryTechnicianOrAssistant
+ await f.store.put(collection,{...seat,role,groups:[],employee:{...seat.employee,roleCode:role}})
+ await assert.rejects(f.provider.requireClinicalAuthor(f.admission),denied)
+ const admitted=await f.provider.requirePatientDeviceOperator(f.admission)
+ assert.equal(admitted.seat.employee.roleCode,role)
+ await f.provider.revokeDevice(organization,admitted.seat.id,admitted.seat.employee.license.id,admitted.registration.registrationId)
+ await assert.rejects(f.provider.requirePatientDeviceOperator(f.admission),denied)
+})
+
+test('supervised health care assistants can manage devices independently of a nursing licence',async()=>{
+ const f=await activateContact(),[seat]=await f.store.query(collection,{})
+ const role='ISCO-08|5321'
+ await f.store.put(collection,{...seat,role,groups:[],employee:{...seat.employee,roleCode:role}})
+ await assert.rejects(f.provider.requireClinicalAuthor(f.admission),denied)
+ assert.equal((await f.provider.requirePatientDeviceOperator(f.admission)).seat.employee.roleCode,role)
+})
+
 test('supported doctor, nurse, dentist and veterinarian occupations retain current licensed clinical-author admission',async()=>{
  for(const role of [HealthcareActorRoles.GeneralistMedicalPractitioner,HealthcareActorRoles.NursingProfessional,HealthcareActorRoles.Dentist,HealthcareActorRoles.Veterinarian]){
   const f=await activateContact(),[seat]=await f.store.query(collection,{})
