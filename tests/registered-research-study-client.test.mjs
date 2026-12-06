@@ -6,7 +6,7 @@ import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-pri
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
-import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes} from 'fhir-data-utils-ts'
+import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes,ResourceTypesFhirR4} from 'fhir-data-utils-ts'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from '../dist/registered-gateway-transport.js'
 import {openServerProfileCustodyKeys} from '../dist/server-profile-custody-keys.js'
@@ -45,6 +45,7 @@ test('signs a registered employee presentation and rejects a token for another s
  let foreign=false
  let permitIncidentToken=true
  let deviceEmergency=false
+ let unexpectedAssignmentConsent=false
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
@@ -73,10 +74,11 @@ test('signs a registered employee presentation and rejects a token for another s
    if(message.body){packets.push(message);return new Response('{}',{status:202})}
    const requested=packets.find(packet=>packet.thid===message.thid).body
    const device=requested.scope.includes(encodeURIComponent(HealthcareCoreSections.MedicalDevices.attributeValue))
+   const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
    const targetScope=clinical?requested.scope:scope
    const target=clinical ? new URLSearchParams(requested.scope.split('?')[1]).get('subject') : reference
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
-    ...(clinical?{ledger_verified:permitIncidentToken,consent_ids:[safe.resourceUuid],
+    ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
      acr:requested.acr_values,vp_token:requested.vp_token,...(device&&deviceEmergency?{emergency:true}:{})}
      :{study:foreign?'ResearchStudy/other':reference}),
     purpose:clinical?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
@@ -136,6 +138,11 @@ test('signs a registered employee presentation and rejects a token for another s
    assert.equal(result.scope,expected)
    assert.equal(result.subjectDid,patientDid)
    assert.match(result.accessToken,/^[^\s]+\.[^\s]+\.[^\s]+$/u)
+   const assignment=await clinicalClient.requestClinicalPatientDeviceAccess(patientDid,operation)
+   const clinicalScope=`organization/${ResourceTypesFhirR4.DeviceUseStatement}.${verb}?${new URLSearchParams({subject:patientDid})}`
+   assert.equal(packets.at(-1).body.scope,clinicalScope)
+   assert.equal(assignment.scope,clinicalScope)
+   assert.equal(assignment.subjectDid,patientDid)
   }
   const device=`Device/${safe.wearableUuid}`
   const scope=`organization/Composition.r?${new URLSearchParams({subject:patientDid,section})} organization/Observation.r?${new URLSearchParams({subject:patientDid,device})}`
@@ -153,4 +160,6 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.equal(packets.length,requests)
  deviceEmergency=true
  await assert.rejects(responder.requestPatientDeviceAccess(patientDid,'associate'),/patient_device/u)
+ unexpectedAssignmentConsent=true
+ await assert.rejects(responder.requestClinicalPatientDeviceAccess(patientDid,'associate'),/patient_device/u)
 })

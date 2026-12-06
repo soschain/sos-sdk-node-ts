@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Request one standalone clinical assignment scope from registered workforce custody for organization equipment. Keep delegated observation and correction grants distinct.
 - Request exact device observation grants for registered controllers and employees while preserving the selected clinical session.
 - Request a separate Observation update grant for withdrawals from one registered patient and device.
 

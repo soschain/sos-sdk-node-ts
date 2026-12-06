@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { verifyPinnedJwt } from 'antifraud-data-utils-ts/clearing-house'
 import { CryptographyService, type PublicJwk } from 'antifraud-data-utils-ts/cryptography'
-import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes } from 'fhir-data-utils-ts'
+import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes, ResourceTypesFhirR4 } from 'fhir-data-utils-ts'
 import { buildFhirParametersResourceFromSearchParams } from 'fhir-data-utils-ts/fhir-parameters'
 import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
@@ -120,6 +120,13 @@ export class RegisteredResearchStudyClient {
     return this.requestPatientDeviceGrant(subjectDid, scope, pollOptions)
   }
 
+  /** Requests assignment authority for the employee's organization equipment. */
+  async requestClinicalPatientDeviceAccess(subjectDid: string, operation: PatientDeviceAccessOperation, pollOptions?: PollOptions) {
+    if (!Object.hasOwn(deviceOperations, operation)) throw invalidPatientDeviceGrant()
+    const scope = `organization/${ResourceTypesFhirR4.DeviceUseStatement}.${deviceOperations[operation]}?${new URLSearchParams({ subject: subjectDid })}`
+    return this.requestPatientDeviceGrant(subjectDid, scope, pollOptions, 'clinical-assignment')
+  }
+
   async requestPatientDeviceObservationAccess(subjectDid: string, deviceReference: string, pollOptions?: PollOptions) {
     return this.requestPatientDeviceGrant(
       subjectDid, buildPatientDeviceObservationScope(subjectDid, deviceReference, invalidPatientDeviceGrant), pollOptions,
@@ -132,7 +139,7 @@ export class RegisteredResearchStudyClient {
     )
   }
 
-  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions) {
+  private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' = 'delegated') {
     const patientPrefix = `${this.options.providerDid}:individual:multibase:`
     if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
       || !/^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) || !subjectDid.startsWith(patientPrefix)
@@ -141,8 +148,10 @@ export class RegisteredResearchStudyClient {
       purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant,
     }, pollOptions)
     if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.emergency === true
-      || claims.vp_token !== vpToken || !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
-      || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidPatientDeviceGrant()
+      || claims.break_glass_incident_id !== undefined || claims.vp_token !== vpToken) throw invalidPatientDeviceGrant()
+    if (authority === 'clinical-assignment' ? claims.consent_ids !== undefined
+      : !Array.isArray(claims.consent_ids) || !claims.consent_ids.length
+        || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidPatientDeviceGrant()
     return { accessToken: token, subjectDid, scope }
   }
 
