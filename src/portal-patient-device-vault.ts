@@ -19,7 +19,8 @@ export type PortalPatientDeviceResult =
   | Readonly<{ available: readonly PatientDeviceCatalogueRecord[] }>
   | Readonly<{ permitted: true }>
   | Readonly<{ association: PatientDeviceAssociationRecord }>
-type Authority = Readonly<{ subjectDid: string; kind: PatientDeviceAssociationTarget['kind']; expiresAt: number }>
+type Authority = Readonly<{ subjectDid: string; kind: PatientDeviceAssociationTarget['kind']; expiresAt: number; organizationEquipmentDid?: string }>
+type RegisteredDevice = PatientDeviceCatalogueRecord & Readonly<{ ownerOrganizationDid?: string }>
 type Action = Change['kind'] | 'list'
 type VaultRow = Readonly<{ id: string; sealedHistory: string; activePatient?: string }>
 type Options = Readonly<{
@@ -28,7 +29,7 @@ type Options = Readonly<{
   /** Set by the owning host and shared by the authorized presenters. */
   scopeKey: string
   authorize(transaction: IVaultRepository, action: Action): Promise<Authority | undefined>
-  listDevices(authority: Authority): Promise<readonly PatientDeviceCatalogueRecord[]>
+  listDevices(authority: Authority): Promise<readonly RegisteredDevice[]>
   clock?: () => Date
 }>
 
@@ -120,18 +121,23 @@ export function createPortalPatientDeviceVault({
         if (command.kind === 'can-disassociate') return { permitted: true }
         const directory = new PatientDeviceAssociationDirectory(adapter(transaction), clock)
         const target = { kind: authority.kind, reference: authority.subjectDid }
-        if (command.kind === 'list') return { associated: (await directory.listActive(target)).map(associationRecord) }
-        const catalogue = action === 'associate' ? await listDevices(authority) : []
+        if (command.kind === 'list') {
+          const active = await directory.listActive(target)
+          return { associated: active.filter(link => !authority.organizationEquipmentDid
+            || link.ownerOrganizationDid === authority.organizationEquipmentDid).map(associationRecord) }
+        }
+        const catalogue = (await listDevices(authority)).filter(device => device.ownerOrganizationDid === authority.organizationEquipmentDid)
         if (command.kind === 'available') {
           const assigned = await Promise.all(catalogue.map(device => directory.isAssigned(device.deviceReference)))
           return { available: catalogue.filter((_, index) => !assigned[index]) }
         }
         if (!('associationId' in command)) throw new ManagerError('The patient device request is invalid.', IssueType.Invalid)
-        const intent = { target, id: command.associationId, deviceReference: command.deviceReference }
-        if (command.kind === 'disassociate') return { association: associationRecord(await directory.disassociate(intent)) }
-        if (!catalogue.some(device => device.deviceReference === intent.deviceReference)) {
-          throw new ManagerError('The device is not available for association.', IssueType.Forbidden)
+        const device = catalogue.find(choice => choice.deviceReference === command.deviceReference)
+        if (!device) {
+          throw new ManagerError('The device is outside the authorized equipment catalogue.', IssueType.Forbidden)
         }
+        const intent = { target, id: command.associationId, deviceReference: command.deviceReference, ownerOrganizationDid: device.ownerOrganizationDid ?? null }
+        if (command.kind === 'disassociate') return { association: associationRecord(await directory.disassociateOwned(intent)) }
         return { association: associationRecord(await directory.associate(intent)) }
       })
     },

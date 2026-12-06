@@ -82,3 +82,28 @@ test('Professional uses the authenticated Demo peer to read and close the Person
   await client.patientDevices(scope, subjectDid, participant, { kind: 'disassociate', associationId, deviceReference })
   assert.deepEqual(await personal.execute({ kind: 'list' }), { associated: [] })
 })
+
+test('separates the registered organization catalogue from personal equipment and retains the assignment owner', async () => {
+  const vault = new TransactionalMemoryVaultRepository()
+  const sealer = createAesGcmProfileSealer(Buffer.alloc(32, 41))
+  const authority = { subjectDid: example.subjectCardProviders.humanIndexDid, kind: 'person', expiresAt: Date.now() + 60_000 }
+  const organizationEquipmentDid = `${example.didWeb}:clinic`
+  const clinicDevice = `urn:uuid:${example.wearableUuid}`
+  const personalDevice = `urn:uuid:${example.organizationScopedResources.placeUuid}`
+  let ownerOrganizationDid = organizationEquipmentDid
+  const listDevices = async () => [{ deviceReference: personalDevice }, { deviceReference: clinicDevice, ownerOrganizationDid }]
+  const open = (professional) => createPortalPatientDeviceVault({ vault, sealer, scopeKey: example.tenantId, listDevices,
+    authorize: async () => ({ ...authority, ...(professional && { organizationEquipmentDid }) }),
+  })
+  const clinicIntent = { associationId: example.resourceUuid, deviceReference: clinicDevice }
+  const available = { kind: 'available' }
+  assert.deepEqual((await open(false).execute(available)).available.map(device => device.deviceReference), [personalDevice])
+  assert.deepEqual((await open(true).execute(available)).available.map(device => device.deviceReference), [clinicDevice])
+  await assert.rejects(open(false).execute({ kind: 'associate', ...clinicIntent }), { code: 'forbidden' })
+  const { association } = await open(true).execute({ kind: 'associate', ...clinicIntent })
+  assert.deepEqual(await open(false).execute({ kind: 'list' }), { associated: [association] })
+  ownerOrganizationDid = undefined
+  await assert.rejects(open(false).execute({ kind: 'disassociate', ...clinicIntent }), { code: 'forbidden' })
+  ownerOrganizationDid = organizationEquipmentDid
+  assert.equal((await open(true).execute({ kind: 'disassociate', ...clinicIntent })).association.status, 'stopped')
+})
