@@ -15,7 +15,7 @@ import {employeeActivationGrantMatchesContact} from './employee-activation-grant
 import {openServerProfileCustodyKeys} from './server-profile-custody-keys.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
-import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation} from './registered-research-study-client.js'
+import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {own,text,pick,fingerprint,revision,profileFields,sessionFields,StoredProfileStateInvalidError} from './stored-profile-state.js'
@@ -143,6 +143,8 @@ export async function openRegisteredEmployeePatientDeviceAccess(
    check(()=>client.requestPatientDeviceAccess(subjectDid,operation,pollOptions)),
   requestClinicalAssignment: (operation:PatientDeviceAccessOperation,pollOptions?:PollOptions) =>
    check(()=>client.requestClinicalPatientDeviceAccess(subjectDid,operation,pollOptions)),
+  requestEmergencyRead: (request:PatientDeviceEmergencyRequest,pollOptions?:PollOptions) =>
+   check(()=>client.requestPatientDeviceEmergencyAccess(subjectDid,request,pollOptions)),
   requestObservationAccess: (deviceReference:string,pollOptions?:PollOptions) =>
    check(()=>client.requestPatientDeviceObservationAccess(subjectDid,deviceReference,pollOptions)),
   requestObservationWithdrawal: (deviceReference:string,pollOptions?:PollOptions) =>

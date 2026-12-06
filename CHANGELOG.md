@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Request a patient- and incident-bound break-glass SMART read grant from current registered employee custody and verify the emergency audit claims before returning it to the server caller.
 - Keep Personal and organization equipment distinct in the Demo catalogue and recheck the stored assignment owner within the shared lifecycle transaction.
 - Request one standalone clinical assignment scope from registered workforce custody for organization equipment. Keep delegated observation and correction grants distinct.
 - Request exact device observation grants for registered controllers and employees while preserving the selected clinical session.

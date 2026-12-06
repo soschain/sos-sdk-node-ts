@@ -45,6 +45,7 @@ test('signs a registered employee presentation and rejects a token for another s
  let foreign=false
  let permitIncidentToken=true
  let deviceEmergency=false
+ let emergencyIncidentOverride
  let unexpectedAssignmentConsent=false
  const subjectDid=`${providerDid}:individual:sample-patient`
  const incidentId='synthetic-incident'
@@ -77,11 +78,15 @@ test('signs a registered employee presentation and rejects a token for another s
    const assignment=requested.scope.startsWith(`organization/${ResourceTypesFhirR4.DeviceUseStatement}.`)
    const targetScope=clinical?requested.scope:scope
    const target=clinical ? new URLSearchParams(requested.scope.split('?')[1]).get('subject') : reference
+   const emergency=requested.break_glass
    const access_token=signed({iss:providerDid,aud:providerDid,sub:actorDid,client_id:clientId,scope:targetScope,
     ...(clinical?{ledger_verified:permitIncidentToken,...(!assignment||unexpectedAssignmentConsent?{consent_ids:[safe.resourceUuid]}:{}),
      acr:requested.acr_values,vp_token:requested.vp_token,...(device&&deviceEmergency?{emergency:true}:{})}
      :{study:foreign?'ResearchStudy/other':reference}),
-    purpose:clinical?HealthcareConsentPurposes.Treatment:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
+    ...(emergency?{emergency:true,break_glass_incident_id:emergencyIncidentOverride??emergency.incidentId,
+     break_glass_authorization_id:safe.resourceUuid,emergency_consent_id:safe.wearableUuid,
+     emergency_consent_expires_at:new Date((now+3_600)*1000).toISOString()}:{}),
+    purpose:clinical?requested.purpose:HealthcareConsentPurposes.Research,iat:now,nbf:now,exp:now+300,jti:'synthetic-smart-token'})
    const response=await gateway.packForRecipientWithContext({jti:message.thid,thid:message.thid,iss:providerDid,aud:actorDid,body:{
     access_token,token_type:'Bearer',subject:target,scope:targetScope,
    }},actorDid,{context:gatewayContext})
@@ -128,6 +133,16 @@ test('signs a registered employee presentation and rejects a token for another s
 
  permitIncidentToken=true
  const patientDid=`${providerDid}:individual:multibase:example-device-patient`
+ const emergency={subjectKind:'human',reasonCode:'life-threatening',incidentId,justification:'Immediate assistance for a life-threatening incident.'}
+ const emergencyGrant=await responder.requestPatientDeviceEmergencyAccess(patientDid,emergency)
+ assert.equal(emergencyGrant.subjectDid,patientDid)
+ assert.equal(emergencyGrant.emergencyConsentId,safe.wearableUuid)
+ assert.equal(packets.at(-1).body.scope,`organization/Composition.rs?${new URLSearchParams({subject:patientDid,section:'*'})}`)
+ assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.EmergencyTreatment)
+ assert.deepEqual(packets.at(-1).body.break_glass,emergency)
+ emergencyIncidentOverride='another-incident'
+ await assert.rejects(responder.requestPatientDeviceEmergencyAccess(patientDid,emergency),/registered_patient_device_grant_invalid/u)
+ emergencyIncidentOverride=undefined
  const section=HealthcareCoreSections.MedicalDevices.attributeValue
  for(const sector of ['health-care','animal-care','animal-tech']){
   const clinicalClient=new sdk.RegisteredResearchStudyClient({...options,ctx:{...ctx,sector}})

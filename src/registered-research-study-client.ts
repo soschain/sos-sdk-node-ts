@@ -42,6 +42,13 @@ const invalidPatientDeviceGrant = () => new Error('registered_patient_device_gra
 const employeeAssurance = 'urn:antifraud:acr:openid4vp:employee'
 const deviceOperations = { list: 'r', associate: 'c', disassociate: 'u' } as const
 export type PatientDeviceAccessOperation = keyof typeof deviceOperations
+export type PatientDeviceEmergencyRequest = Readonly<{
+  incidentId: string
+  justification: string
+} & (
+  { subjectKind: 'human'; reasonCode: 'life-threatening' | 'serious-imminent-harm' | 'unconscious-or-incapacitated' }
+  | { subjectKind: 'animal'; reasonCode: 'animal-emergency' }
+)>
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const cryptography = new CryptographyService({
@@ -139,11 +146,40 @@ export class RegisteredResearchStudyClient {
     )
   }
 
+  /** Requests audited read access for one incident and patient. The bearer stays with the server caller. */
+  async requestPatientDeviceEmergencyAccess(subjectDid: string, input: PatientDeviceEmergencyRequest, pollOptions?: PollOptions) {
+    const { incidentId, subjectKind, reasonCode } = input
+    const justification = input.justification.trim()
+    const sector = subjectKind === 'animal' ? DataspaceSectors.AnimalCare : DataspaceSectors.HealthCare
+    if (this.options.ctx.sector !== sector || !this.isIndexedPatient(subjectDid)
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u.test(incidentId)
+      || justification.length < 10 || justification.length > 500) throw invalidPatientDeviceGrant()
+    const breakGlass = { incidentId, subjectKind, reasonCode, justification } as PatientDeviceEmergencyRequest
+    const scope = `organization/Composition.rs?${new URLSearchParams({ subject: subjectDid, section: '*' })}`
+    const { token, claims, vpToken } = await this.requestGrant({
+      purpose: HealthcareConsentPurposes.EmergencyTreatment, scope, reference: subjectDid,
+      invalid: invalidPatientDeviceGrant, breakGlass,
+    }, pollOptions)
+    const { emergency_consent_id: emergencyConsentId, break_glass_authorization_id: authorizationId,
+      emergency_consent_expires_at: consentExpiresAt, exp: expiresAt } = claims
+    if (claims.acr !== employeeAssurance || claims.ledger_verified !== true || claims.vp_token !== vpToken
+      || claims.emergency !== true || claims.break_glass_incident_id !== incidentId
+      || typeof emergencyConsentId !== 'string' || !emergencyConsentId.trim()
+      || typeof authorizationId !== 'string' || !authorizationId.trim()
+      || typeof expiresAt !== 'number' || typeof consentExpiresAt !== 'string'
+      || !(Date.parse(consentExpiresAt) >= expiresAt * 1000)) throw invalidPatientDeviceGrant()
+    return { accessToken: token, subjectDid, scope, expiresAt, emergencyConsentId, authorizationId }
+  }
+
+  private isIndexedPatient(subjectDid: string) {
+    const prefix = `${this.options.providerDid}:individual:multibase:`
+    return /^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) && subjectDid.startsWith(prefix)
+      && /^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(prefix.length))
+  }
+
   private async requestPatientDeviceGrant(subjectDid: string, scope: string, pollOptions?: PollOptions, authority: 'delegated' | 'clinical-assignment' = 'delegated') {
-    const patientPrefix = `${this.options.providerDid}:individual:multibase:`
     if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare, DataspaceSectors.AnimalTech, 'health-index', 'animal-index'].includes(this.options.ctx.sector)
-      || !/^did:web:[^\s/?#]{1,1015}$/u.test(subjectDid) || !subjectDid.startsWith(patientPrefix)
-      || !/^[A-Za-z0-9_-]+$/u.test(subjectDid.slice(patientPrefix.length))) throw invalidPatientDeviceGrant()
+      || !this.isIndexedPatient(subjectDid)) throw invalidPatientDeviceGrant()
     const { token, claims, vpToken } = await this.requestGrant({
       purpose: HealthcareConsentPurposes.Treatment, scope, reference: subjectDid, invalid: invalidPatientDeviceGrant,
     }, pollOptions)
@@ -180,7 +216,7 @@ export class RegisteredResearchStudyClient {
   }
 
   private async requestGrant(input: Readonly<{
-    purpose: string; scope: string; reference: string; invalid(): Error;
+    purpose: string; scope: string; reference: string; invalid(): Error; breakGlass?: PatientDeviceEmergencyRequest;
   }>, pollOptions?: PollOptions) {
     const { purpose, scope, reference, invalid } = input
     const { actorDid, clientId, providerDid, role } = this.options
@@ -198,7 +234,7 @@ export class RegisteredResearchStudyClient {
       thid, jti: thid, iss: actorDid, aud: audience, client_id: clientId,
       body: { client_id: clientId, sub: actorDid, id_token: this.options.bearerToken, client_assertion: assertion,
         client_assertion_type: 'private_key_jwt', vp_token: vpToken, acr_values: employeeAssurance,
-        purpose, scope, expires_in: 300, token_type: 'Bearer' },
+        purpose, scope, expires_in: 300, token_type: 'Bearer', ...(input.breakGlass && { break_glass: input.breakGlass }) },
     }, providerDid, pollOptions)
     const envelope = object(result.poll.body)
     const body = object(envelope?.body)
