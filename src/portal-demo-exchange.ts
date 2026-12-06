@@ -26,7 +26,7 @@ import type {PortalClinicalDocumentVaultProvider,PortalClinicalDocumentOperation
 import type {PendingSubjectEvidenceUploadDocument} from './provisional-subject-evidence-vault.js'
 import {ManagerError} from 'sos-sdk-core-ts/manager-error'
 import type {PortalPatientDeviceCommand,PortalPatientDeviceResult} from './portal-patient-device-vault.js'
-import {isPatientDeviceAssociationId} from 'sos-sdk-core-ts/patient-device-association-directory'
+import {isPatientDeviceAssociationId,isPatientDeviceReference} from 'sos-sdk-core-ts/patient-device-association-directory'
 import type {BreakGlassReasonCode} from 'sos-data-utils-ts/emergency-clinical-access'
 import type {PatientDeviceObservationWithdrawalRequest} from 'sos-sdk-core-ts/patient-device-observation-withdrawal'
 
@@ -226,6 +226,7 @@ export type PortalDemoPatientDeviceObservationCommand = Readonly<{kind:'list';em
 export type PortalDemoPatientDeviceObservationResult = Readonly<{
   bundle: Readonly<{resourceType:'Bundle';type:'collection';entry:readonly unknown[]}>;
   mayWithdraw: boolean;
+  withdrawableDeviceReference?: string;
 }>
 export type PortalDemoPatientDeviceEmergencyRequest = Readonly<{
   incidentId: string; justification: string; reasonCode?: Exclude<BreakGlassReasonCode, 'animal-emergency'>;
@@ -478,7 +479,9 @@ export class PortalDemoExchangeClient {
     command:PortalDemoPatientDeviceObservationCommand):Promise<PortalDemoPatientDeviceObservationResult>{
     const result = await this.call<PortalDemoPatientDeviceObservationResult>({operation:'patientDeviceObservations',scope,subjectIdentifier,participant,command})
     if(result?.bundle?.resourceType!=='Bundle'||result.bundle.type!=='collection'||!Array.isArray(result.bundle.entry)
-      ||typeof result.mayWithdraw!=='boolean'||(command.kind==='list'&&command.emergencyGrantId!==undefined&&result.mayWithdraw)||!result.bundle.entry.every(entry=>{
+      ||typeof result.mayWithdraw!=='boolean'||(command.kind==='list'&&command.emergencyGrantId!==undefined&&result.mayWithdraw)
+      ||(result.withdrawableDeviceReference!==undefined&&(!result.mayWithdraw||!isPatientDeviceReference(result.withdrawableDeviceReference)))
+      ||!result.bundle.entry.every(entry=>{
         const resource=(entry as {resource?: {resourceType?:string;subject?:{identifier?:{value?:string}};patient?:{identifier?:{value?:string}}}})?.resource
         return resource?.resourceType==='DeviceMetric'
           ||resource?.resourceType==='Observation'&&resource.subject?.identifier?.value===subjectIdentifier
