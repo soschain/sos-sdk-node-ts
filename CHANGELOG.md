@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send registered workforce orders to the configured host coverage scope, including UN M49 World (001), while retaining the organization's tenant jurisdiction.
 - Accept a checksum-valid printed veterinary card from a signed index directory when its public card host differs from the index host. Verify the canonical patient DID against the index and record identifier before using the alias in a protected session.
 - Bind Demo emergency device grants to the authenticated peer and exact patient, and retain clinic assignment history for authorized monitoring reads.
 - Share the audited Break Glass consent and controller-notice lifecycle across provider runtimes.
