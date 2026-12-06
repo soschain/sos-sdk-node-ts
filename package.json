@@ -12,6 +12,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./emergency-access": {
+      "types": "./dist/emergency-access.d.ts",
+      "default": "./dist/emergency-access.js"
+    },
     "./approved-proof-of-age-vault": {
       "types": "./dist/approved-proof-of-age-vault.d.ts",
       "default": "./dist/approved-proof-of-age-vault.js"
