@@ -86,3 +86,70 @@ The focused loopback tests prove request/receipt orchestration and rejection
 propagation. Retained cryptographic tests exercise actual signed/encrypted
 response verification. A connected portal-to-GW journey, durable profile
 readback and ledger acceptance are additional integration gates.
+
+## Choose the controller signing path
+
+### Reopen a registered wallet
+
+Use an authenticated BFF account, its existing protected profile, the verified
+contact from login and a fresh Bearer token accepted by the gateway. The BFF's
+`readUnlockedProfile` adapter checks profile ownership and unlocks the stored
+wallet material using the authorized PIN or session flow. See
+[Server profile protection](SERVER_PROFILE_PROTECTION.md).
+
+```ts
+import { openRegisteredWorkforceController } from 'sos-sdk-node-ts/workforce-client';
+
+const workforce = await openRegisteredWorkforceController(
+  { gatewayBaseUrl, readUnlockedProfile },
+  { ownerId, profileId, verifiedContact, bearerToken },
+);
+const employees = await workforce.searchEmployees();
+```
+
+`gatewayBaseUrl` selects the registered gateway. `ownerId` and `profileId` select
+the existing server-owned profile. Set `verifiedContact` from the identity
+verified by the BFF and `bearerToken` from its trusted login. The helper checks
+the registration binding and reconstructs the registered wallet and transport
+from the unlocked profile.
+
+### Sign a controller Bearer with an external KMS
+
+Use the compact controller presentation only for routes configured to accept
+that Bearer. Take `registeredControllerDid` from the registered actor profile,
+or derive it with `buildOrganizationEmployeeDidWeb` from
+`antifraud-data-utils-ts/organization-identity` using the registered tenant DID,
+verified contact kind and value, and registered role. Use the exact registered
+`kid` for that actor. A tenant DID or device DID identifies a different entity.
+
+```ts
+import {
+  addVCs,
+  buildVpTokenCompact,
+  createVP,
+  prepareForSignature,
+} from 'sos-data-utils-ts/vp-token';
+
+const payload = addVCs(createVP({ iss: registeredControllerDid }), routeCredentials);
+const prepared = prepareForSignature({ alg: registeredAlgorithm, kid: registeredKid }, payload);
+const joseSignature = await signWithKms(Buffer.from(prepared.signingInput, 'ascii'));
+const controllerProofBearer = buildVpTokenCompact(
+  prepared.encodedHeader,
+  prepared.encodedPayload,
+  Buffer.from(joseSignature).toString('base64url'),
+);
+```
+
+`routeCredentials` is the list of existing signed credentials required by the
+route, or an empty list when only controller key possession is required.
+Supply any route-required audience or challenge when creating the presentation.
+`signWithKms` is the BFF's adapter for the already registered signing key
+version. It accepts the prepared bytes and returns signature bytes in JOSE
+format. An ES256K signer returning DER must convert it to the 64-byte `r || s`
+form in that adapter. Use the returned compact JWS as the HTTP Bearer.
+
+For operations that use `WorkforceClient`, supply this Bearer with the existing
+registered controller context and verified DIDComm transport adapter. The
+external signature covers the Bearer. Request packing and verified response
+unpacking still use the registered communication keys. The PIN-based helper
+above is for profiles whose wallet material the BFF can unlock.

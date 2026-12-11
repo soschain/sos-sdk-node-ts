@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reopen printed human cards from a signed registered index when the printed
+  DID uses a different namespace. Verify the index provider and canonical
+  individual identifier before assigning the card to the session.
+
 - Persist encounter messages and recipient alerts in the Demo exchange, using current encounter authorization and retry-safe encrypted storage.
 
 - Project a searchable clinical summary from current authorized section and resource pairs without returning the original documents or their issuance authority.
