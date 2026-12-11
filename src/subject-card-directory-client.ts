@@ -6,6 +6,7 @@ import {
   parseAnimalCardDidWeb,
   parseNcbiTaxonomyUri,
 } from 'sos-data-utils-ts/animal-card-interoperability'
+import { parsePrintedHumanCardLocator } from 'sos-data-utils-ts/printed-card-identity'
 import { buildGatewayApplicationHeaders } from 'sos-data-utils-ts/gateway-application-identity'
 
 const CLAIM_AUDIENCE_TYPE = 'org.schema.IndividualProduct.audience.audienceType'
@@ -137,7 +138,7 @@ export class SosGatewaySubjectDirectoryClient {
       const patientsByAlias=new Map<string,unknown>()
       for(const subject of ownedSubjects){
         const patient=subject.subjectClaims['org.schema.Organization.did']
-        for(const alias of publicAliases(subject.subjectClaims[CLAIM_ORGANIZATION_SAME_AS]).filter(value=>registeredAlias(value,input.expectedProviderDid!))){
+        for(const alias of publicAliases(subject.subjectClaims[CLAIM_ORGANIZATION_SAME_AS]).filter(value=>registeredAlias(value,input.expectedProviderDid!,context))){
           if(patientsByAlias.has(alias)&&patientsByAlias.get(alias)!==patient)throw new Error('registered_directory_alias_ambiguous')
           patientsByAlias.set(alias,patient)
         }
@@ -187,7 +188,7 @@ export class SosGatewaySubjectDirectoryClient {
       )
       const organization = readFirstOrganization(organizationResult.body)
       if (!publicAliases(organization.claims[CLAIM_ORGANIZATION_SAME_AS]).includes(license.subjectDid)) continue
-      if(input.expectedProviderDid)assertRegisteredSubject(organization.claims,organization.organizationId,license.subjectDid,input.expectedProviderDid)
+      if(input.expectedProviderDid)assertRegisteredSubject(organization.claims,organization.organizationId,license.subjectDid,input.expectedProviderDid,context)
       const resolvedDid:Readonly<{subjectDid:string;sourceSubjectDid?:string}> = input.expectedProviderDid?{subjectDid:license.subjectDid}:resolveSubjectCardDid(license.subjectDid, context, organization.claims)
       subjectsByDid.set(resolvedDid.subjectDid, Object.freeze({
         subjectDid: resolvedDid.subjectDid,
@@ -257,11 +258,14 @@ function searchBundle(type: string, claims: Readonly<Record<string, unknown>>): 
   }
 }
 
-function registeredAlias(value:string,provider:string):boolean{
-  return value.startsWith(`${provider}:card:`)&&!/[\s?#]/u.test(value)&&value.length>provider.length+6
+function registeredAlias(value:string,provider:string,context:SosGatewayRouteContext):boolean{
+  if(/[\s?#]/u.test(value))return false
+  if(value.startsWith(`${provider}:card:`)&&value.length>provider.length+6)return true
+  // A printed human card has its own namespace. The signed index row binds it to the canonical subject.
+  return !isAnimalSector(context.sector)&&value.startsWith('did:web:')&&Boolean(parsePrintedHumanCardLocator(value))
 }
-function assertRegisteredSubject(claims:Readonly<Record<string,unknown>>,id:unknown,alias:string,provider:string):void{
-  if(!registeredAlias(alias,provider))throw new Error('registered_directory_subject_binding_invalid')
+function assertRegisteredSubject(claims:Readonly<Record<string,unknown>>,id:unknown,alias:string,provider:string,context:SosGatewayRouteContext):void{
+  if(!registeredAlias(alias,provider,context))throw new Error('registered_directory_subject_binding_invalid')
   readIndividualOrganizationIdentity({organizationId:id,providerDid:provider,canonicalSubjectIdentifier:claims['org.schema.Organization.did'],publicCardAlias:alias})
 }
 
@@ -280,9 +284,9 @@ function readOwnedSubjects(
     const ownerEmail = String(claims[CLAIM_ORGANIZATION_OWNER_EMAIL] || '').trim().toLowerCase()
     const ownerTelephone = String(claims[CLAIM_ORGANIZATION_OWNER_TELEPHONE] || '').trim()
     if (!((verified.email && ownerEmail === verified.email) || (verified.telephone && ownerTelephone === verified.telephone))) return []
-    const sourceSubjectDid = expectedProviderDid?publicAliases(claims[CLAIM_ORGANIZATION_SAME_AS]).find(alias=>registeredAlias(alias,expectedProviderDid)):selectSubjectCardAlias(claims[CLAIM_ORGANIZATION_SAME_AS], context)
+    const sourceSubjectDid = expectedProviderDid?publicAliases(claims[CLAIM_ORGANIZATION_SAME_AS]).find(alias=>registeredAlias(alias,expectedProviderDid,context)):selectSubjectCardAlias(claims[CLAIM_ORGANIZATION_SAME_AS], context)
     if (!sourceSubjectDid) return []
-    if(expectedProviderDid)assertRegisteredSubject(claims,resource.id,sourceSubjectDid,expectedProviderDid)
+    if(expectedProviderDid)assertRegisteredSubject(claims,resource.id,sourceSubjectDid,expectedProviderDid,context)
     const resolvedDid:Readonly<{subjectDid:string;sourceSubjectDid?:string}> = expectedProviderDid?{subjectDid:sourceSubjectDid}:resolveSubjectCardDid(sourceSubjectDid, context, claims)
     const role = isAnimalSector(context.sector)
       ? 'RESPRSN'
@@ -307,7 +311,7 @@ function readAcceptedLicenses(body: unknown, context: SosGatewayRouteContext,exp
     const meta = objectRecord(row?.meta || row?.resource?.meta)
     const subjectDid = String(meta.authorizedSubjectDid || '').trim()
     if (!subjectDid) return []
-    if (!(expectedProviderDid?registeredAlias(subjectDid,expectedProviderDid):isSubjectCardCandidate(subjectDid, context))) return []
+    if (!(expectedProviderDid?registeredAlias(subjectDid,expectedProviderDid,context):isSubjectCardCandidate(subjectDid, context))) return []
     const claims = objectRecord(meta.claims)
     const relatedRoles = String(claims[CLAIM_RELATED_PERSON_ROLE] || '')
       .split(',').map((value) => value.trim().toUpperCase()).filter(Boolean)

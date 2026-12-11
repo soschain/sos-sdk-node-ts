@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reopen printed human cards from a signed registered index when the printed
+  DID uses a different namespace. Verify the index provider and canonical
+  individual identifier before assigning the card to the session.
+
 ## 0.7.2 - 2026-11-25
 
 - Withdraw one offering and retrieve its retained versions from an open,
