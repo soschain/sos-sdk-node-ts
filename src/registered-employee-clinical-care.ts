@@ -5,10 +5,12 @@ import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
 import {TaskClaim} from 'fhir-data-utils-ts/claims'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
+import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
+import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import {buildTenantResourceActionPath} from 'sos-sdk-core-ts/gateway-routing'
-import {extractBundleSearchResources} from 'sos-sdk-core-ts/gateway-response-reader'
+import {extractBundleSearchResources,summarizeBundleResponse} from 'sos-sdk-core-ts/gateway-response-reader'
 import {readEmergencyTriageTask,transitionEmergencyTriageTask,type EmergencyTriageAction} from 'sos-sdk-core-ts/care-emergency-alert-orchestration'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
@@ -47,10 +49,11 @@ function reference(value:unknown,kind:string):string{const v=text(value);if(!new
 function segment(value:unknown):string{const v=text(value,512);if(!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(v))throw denied('route_invalid');return v}
 const profileSnapshotFields=[...profileFields,'status']
 type Snapshot={profile:Row;session:Row;enrollments:Row[];authorization:Row;responder:string;route:{tenantId:string;jurisdiction:string;sector:string}}
-type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row)=>Promise<unknown>;guard:()=>Promise<void>}
+type IntakeResource = 'ServiceRequest' | 'Task' | 'Communication'
+type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>}
 
 /**
- * Fixed Task triage for a registered employee. Recorded DCR identity is only
+ * Fixed emergency intake and Task triage for a registered employee. Recorded DCR identity is only
  * a custody prerequisite; current local Encounter Consent is separate, and
  * GW remains authoritative for clinical permissions and active licences.
  * No path/resource/action transport escape hatch, controller admission,
@@ -95,9 +98,16 @@ export class RegisteredEmployeeClinicalCareClient{
    if(profile.providerDid!==options.gateway.providerDid||session.id!==sessionId||session.ownerId!==input.ownerId||session.profileId!==input.profileId)throw denied()
    const expiry=Date.parse(text(session.expiresAt));if(!Number.isFinite(expiry)||expiry<=this.#now().getTime())throw denied('session_expired')
    const routeRaw=fields(profile.routeContext,['tenantId','jurisdiction','sector']),route={tenantId:segment(routeRaw.tenantId),jurisdiction:segment(routeRaw.jurisdiction),sector:segment(routeRaw.sector)}
-   const creator=fields(profile.clinicalCreatorBinding,['authorIdentifier','role']),author=text(creator.authorIdentifier)
-   if(!/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(author))throw denied('clinical_creator_invalid')
-   const responder=reference(`PractitionerRole/${author.slice('urn:uuid:'.length)}`,'PractitionerRole');text(creator.role)
+   const creator = own(profile.clinicalCreatorBinding)
+   if ((creator.kind !== undefined && creator.kind !== 'professional')
+     || (creator.actorDids !== undefined && (!Array.isArray(creator.actorDids) || !creator.actorDids.includes(profile.actorDid)))
+     || (creator.dcrClientIds !== undefined && (!Array.isArray(creator.dcrClientIds) || !creator.dcrClientIds.includes(profile.clientId)))) {
+    throw denied('clinical_creator_invalid')
+   }
+   let responder: string
+   try { responder = buildPractitionerRoleReferenceFromAssignmentIdentifier(text(creator.authorIdentifier)) }
+   catch { throw denied('clinical_creator_invalid') }
+   text(creator.role)
    const grantId=(identity:string)=>createHash('sha256').update(identity).update('\0').update(Kind.EncounterOperations).digest('base64url')
    const rawAuthorization=await port.get<Row&{id:string}>(names.workflowAuthorizations,grantId(input.profileId))??await port.get<Row&{id:string}>(names.workflowAuthorizations,grantId(responder))
    const authorization=own(json(rawAuthorization))
@@ -109,7 +119,11 @@ export class RegisteredEmployeeClinicalCareClient{
   const before=await options.vault.runTransaction(capture)
   const identity=await resolveRegisteredEmployeeDraftRequester({vault:options.vault,sealer:options.sealer,collections:{profiles:names.profiles,walletSessions:names.walletSessions,enrollmentGrants:names.enrollmentGrants},gatewayBaseUrl:options.gateway.baseUrl,hostAuthorityDid:options.gateway.hostAuthorityDid,now:()=>this.#now()},{ownerId:input.ownerId,profileId:input.profileId,profileSessionToken:input.profileSessionToken,verifiedContact:input.verifiedContact})
   const creator=own(before.profile.clinicalCreatorBinding)
-  if(identity.recordedRole!==creator.role||identity.actorDid!==before.profile.actorDid||identity.clientId!==before.profile.clientId||!same(identity.routeContext,before.route))throw denied('clinical_creator_invalid')
+  const recordedOccupation = getHealthcareRoleByClaim(identity.recordedRole)
+  const creatorOccupation = getHealthcareRoleByClaim(text(creator.role))
+  if (!recordedOccupation || recordedOccupation.claim !== creatorOccupation?.claim
+    || identity.actorDid !== before.profile.actorDid || identity.clientId !== before.profile.clientId
+    || !same(identity.routeContext, before.route)) throw denied('clinical_creator_invalid')
   const guard=async()=>{await options.vault.runTransaction(async port=>{const current=await capture(port);if(!same(current,before))throw denied('changed_or_revoked')})}
   await guard()
   const seed=await options.sealer.unseal(text(before.session.sealedWalletSeed),`${input.ownerId}:${input.profileId}:${sessionId}:wallet-session-seed`)
@@ -118,10 +132,11 @@ export class RegisteredEmployeeClinicalCareClient{
   const adapter=createVerifiedGatewaySecureAdapter({gatewayDid:options.gateway.providerDid,pack:message=>communication.wallet.packForRecipientWithContext(message,options.gateway.providerDid,{context:communication.context}),decrypt:packed=>communication.wallet.unpackWithContext(packed,{context:communication.context}),resolveGatewaySigningJwk:options.gateway.resolveGatewaySigningJwk,errorPrefix:'registered_employee_clinical_care'})
   const secure=Object.freeze({gatewayDid:adapter.gatewayDid,pack:async(message:Row)=>{await guard();const result=await adapter.pack(message);await guard();return result},unpackVerified:async(packed:string)=>{await guard();const result=await adapter.unpackVerified(packed);await guard();return result}})
   const transport=new RegisteredGatewayTransport({baseUrl:options.gateway.baseUrl,bearerToken:input.idToken,fetchImpl:options.fetchImpl,secureTransportAdapter:secure,errorPrefix:'registered_employee_clinical_care',submitError:status=>denied('gateway_denied',status)})
-  const path=(action:'_search'|'_batch')=>buildTenantResourceActionPath({...before.route,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType:'Task',action})
-  const exchange=async(action:'_search'|'_batch',body:Row)=>{
+  const exchange=async(action:'_search'|'_batch',body:Row,resourceType:IntakeResource='Task')=>{
    await guard();const thid=`clinical-triage-${randomUUID()}`,payload={thid,jti:thid,iss:identity.actorDid,aud:options.gateway.providerDid,client_id:identity.clientId,body}
-   const result=await transport.exchange(path(action),payload,options.gateway.responseIssuer,options.pollOptions);await guard();return result.poll.body
+   const format = resourceType === 'Communication' ? 'org.hl7.fhir.api' : 'org.hl7.fhir.r5'
+   const path=buildTenantResourceActionPath({...before.route,version:'v1',section:'organization',format,resourceType,action})
+   const result=await transport.exchange(path,payload,options.gateway.responseIssuer,options.pollOptions);await guard();return result.poll.body
   }
   return {before,exchange,guard}
   }catch(error){
@@ -155,6 +170,33 @@ export class RegisteredEmployeeClinicalCareClient{
  }
  async listEmergencyTriageTasks(input:RegisteredEmployeeClinicalCareInput):Promise<readonly RegisteredEmployeeClinicalTask[]>{
   const opened=await this.#open(input),rows=await this.#read(opened);await opened.guard();return rows
+ }
+ /** Publishes one trusted intake graph under the current responder's scoped clinical custody. */
+ async projectEmergencyIntake(input: RegisteredEmployeeClinicalCareInput, entries: readonly FlatClaimResourceEntry[]): Promise<void> {
+  const serviceRequest = entries.find(entry => entry.resourceType === 'ServiceRequest')
+  const task = entries.find(entry => entry.resourceType === 'Task')
+  const communication = entries.find(entry => entry.resourceType === 'Communication')
+  if (!serviceRequest || !task || entries.length !== (communication ? 3 : 2)) throw denied('intake_graph_invalid', 400)
+  const triage = readEmergencyTriageTask(task)
+  if (task.claims[TaskClaim.Code] !== 'triage' || triage.status !== 'requested'
+    || triage.ownerReference !== this.#options.triageRouting.professionalGroupReference
+    || triage.focusReference !== serviceRequest.reference) throw denied('intake_task_invalid', 400)
+  const ordered = communication ? [serviceRequest, communication, task] : [serviceRequest, task]
+  const batch = ordered.map(entry => {
+   const type = entry.resourceType as IntakeResource
+   if (reference(entry.reference, type) !== `${type}/${entry.entryId}`) throw denied('intake_reference_invalid', 400)
+   return { type, entry: { type: `${type}-v5.0.0`, id: entry.entryId,
+    resource: { resourceType: type, id: entry.entryId, meta: { claims: entry.claims } },
+    request: { method: 'POST', url: entry.reference } } }
+  })
+  const opened = await this.#open(input)
+  for (const {type, entry} of batch) {
+   const response = await opened.exchange('_batch', { resourceType: 'Bundle', type: 'batch', data: [entry] }, type)
+   const outcome = summarizeBundleResponse(response)
+   if (outcome.totalOperations !== 1 || outcome.successfulOperations !== 1) {
+    throw denied('intake_projection_failed', 502)
+   }
+  }
  }
  async transitionEmergencyTriageTask(input:RegisteredEmployeeClinicalCareInput,command:RegisteredEmployeeTriageCommand):Promise<Readonly<{entry:FlatClaimResourceEntry;previousVersionId:string}>>{
   const raw=fields(command,['taskReference','action']),taskReference=reference(raw.taskReference,'Task'),action=text(raw.action)

@@ -1,5 +1,6 @@
 /** Product-neutral Node adapters shared by SOSChain, Vet and UHC runtimes. */
 export * from './emergency-dispatch.js';
+export * from './linked-device-heart-rate.js';
 export * from './prompt-audio-runtime.js';
 export * from './secure-message-crypto.js';
 export * from './confidential-channel-cache.js';
@@ -18,6 +19,8 @@ export * from './subject-card-provider-catalog-client.js';
 export * from './transactional-vault.js';
 export * from './vault-passkey-store.js';
 export * from './portal-demo-exchange.js';
+export * from './portal-patient-device-vault.js';
+export * from './portal-patient-device-observation-vault.js';
 export * from './employee-activation-grant.js';
 export * from './portal-push-delivery.js';
 export * from './portal-web-push.js';

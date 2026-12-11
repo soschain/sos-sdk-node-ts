@@ -28,6 +28,33 @@ begins only after exact registry packages are installed and verified.
 
 Product-neutral Node adapters for trusted SOSCHAIN runtimes.
 
+### Linked-device heart rate
+
+Use this Node adapter after the server resolves the registered FHIR R4
+custodian and verifies the current read grant for the assigned responder,
+incident, patient and linked device. Use the custodian-specific access token
+and its own Patient and Device IDs. Keep those inputs on the server.
+
+```ts
+import { LinkedDeviceHeartRateSource } from 'sos-sdk-node-ts/linked-device-heart-rate'
+
+const source = new LinkedDeviceHeartRateSource({ fhirBaseUrl: configuredCustodianBaseUrl })
+const sample = await source.readLatest({
+  accessToken: verifiedGrant.custodianAccessToken,
+  patientId: linkedDevice.custodianPatientId,
+  deviceId: linkedDevice.custodianDeviceId,
+  measuredSince: verifiedGrant.earliestAllowedMeasurement,
+})
+```
+
+The adapter requests one latest heart-rate Observation within the allowed
+time window and returns its canonical claims graph. An empty result or an
+Observation with an absent value returns `undefined`. The adapter rejects
+foreign patient or device references, invalid measurements and redirects.
+Each call needs current authorisation from the caller. The caller uses the
+sample time when deciding whether to show the value as current or delayed.
+[FHIR R4 Observation](https://hl7.org/fhir/R4/observation.html).
+
 Individual registration, verified encrypted responses and recovery of existing
 registered communication keys are documented in
 [`docs/INDIVIDUAL_REGISTRATION.md`](docs/INDIVIDUAL_REGISTRATION.md).
@@ -428,7 +455,7 @@ Call `prepareProfessionalWalletOffer` on the server after authenticating
 the portal account and opening its registered professional profile. Resolve the
 gateway URL, tenant route, actor DID, registered client and active role from
 that server-side profile. Use its registered presentation signing operation
-and the configured issuer client from the Antifraud Node SDK.
+and the configured tenant wallet issuer URL.
 
 ```ts
 import { prepareProfessionalWalletOffer } from 'sos-sdk-node-ts'
@@ -442,11 +469,38 @@ const offer = await prepareProfessionalWalletOffer({
     role: registeredProfessionalRole,
   },
   signPresentation: registeredCustody.signActorPresentationJws,
-  issuer: configuredCredentialProvider,
+  credentialIssuer: configuredTenantWalletIssuerUrl,
+  credentialConfigurationId: configuredProfessionalCredentialId,
 })
 ```
+
+For a reviewed employer identity or qualification offer, use the exact
+`credentialConfigurationId` enabled by the trusted tenant issuer. Omit it for
+the tenant's default occupation offer. The SDK sends this selection with the
+registered profile proof. The issuer independently checks evidence and holder
+eligibility and supplies the credential claims.
 
 Return `offerUri` and `transactionCode` only to the same authenticated
 account. Display the code separately from the offer link or QR. Keep the
 profile proof, private key, and issuer backend authentication in their
 respective custody boundaries.
+
+For authorization code, call `prepareProfessionalWalletAuthorizationCodeOffer`
+with the same registered profile inputs plus the exact reviewed
+`credentialConfigurationId` and configured `authorizationServerIssuer`.
+The SDK requests the authorization-code grant and validates the returned
+tenant, credential configuration, external server and opaque issuer state.
+Return only the resulting `launchUri` to the account that requested it.
+
+## Present a reviewed professional credential
+
+Use `startProfessionalWalletPresentation` with the same authenticated
+registered-profile options, the reviewed `credentialConfigurationId` and
+the server-configured HTTPS `verifierRequestOrigin`. Return its `launchUri`
+and opaque `reference` to the authenticated account. For a later status
+check, reauthorize that profile and call
+`checkProfessionalWalletPresentation` with the same profile and configuration
+plus the `reference`. Each call signs a fresh proof for the tenant's
+`_present` endpoint. The response contains only `outcome`, and the Gateway
+consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
+[OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)

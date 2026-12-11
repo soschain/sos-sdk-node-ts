@@ -6,6 +6,65 @@
   DID uses a different namespace. Verify the index provider and canonical
   individual identifier before assigning the card to the session.
 
+- Persist encounter messages and recipient alerts in the Demo exchange, using current encounter authorization and retry-safe encrypted storage.
+
+- Project a searchable clinical summary from current authorized section and resource pairs without returning the original documents or their issuance authority.
+
+## 0.8.0 - 2026-12-06
+
+- Accept trusted printed cards for routine device reads and verify that the issued grant retains the exact device and read scopes for the indexed patient.
+
+- Carry a device-specific withdrawal capability in the Demo monitoring response alongside read-only clinic readings.
+- Accept printed cards in registered Break Glass requests and verify that the issuing index signs the same read-only emergency scope for its canonical patient.
+
+- Accept a printed card for clinical device assignment when its verified provider matches a configured index. Verify the returned canonical patient and exact assignment scope before using the grant.
+- Bind registered employee device requests to an exact server-configured patient index and sign the request for that index while retaining workforce custody on the home host.
+
+- Send registered workforce orders to the configured host coverage scope, including UN M49 World (001), while retaining the organization's tenant jurisdiction.
+- Accept a checksum-valid printed veterinary card from a signed index directory when its public card host differs from the index host. Verify the canonical patient DID against the index and record identifier before using the alias in a protected session.
+- Bind Demo emergency device grants to the authenticated peer and exact patient, and retain clinic assignment history for authorized monitoring reads.
+- Share the audited Break Glass consent and controller-notice lifecycle across provider runtimes.
+
+- Request a patient- and incident-bound break-glass SMART read grant from current registered employee custody and verify the emergency audit claims before returning it to the server caller.
+- Keep Personal and organization equipment distinct in the Demo catalogue and recheck the stored assignment owner within the shared lifecycle transaction.
+- Request one standalone clinical assignment scope from registered workforce custody for organization equipment. Keep delegated observation and correction grants distinct.
+- Request exact device observation grants for registered controllers and employees while preserving the selected clinical session.
+- Request a separate Observation update grant for withdrawals from one registered patient and device.
+
+- Open exact patient medical-device permissions from the registered employee's custody. Bind listing, association and disassociation to the provider's verified SMART grant and the current employee profile.
+- Add a protected transactional vault adapter for patient device associations in portal Demo.
+- Retain encrypted device-observation withdrawal decisions and audit history in the authorized patient vault.
+- Check current registered workforce custody for patient device operations, including health care and veterinary assistants, independently of clinical-document authorship.
+
+## 0.7.4 - 2026-12-03
+
+- Project a trusted emergency intake through current registered clinical
+  custody. Confirm the independent Gateway writes before projecting its
+  triage Task into the responder queue.
+- Let an unlocked, registered employee read the current incident heart rate
+  with a verified, subject-pinned SMART consent and current Gateway grant.
+- Resolve a signed printed human card through its bound index before selecting
+  the SMART subject.
+
+- Read the latest heart-rate observation for an authorized patient and linked
+  device from a configured FHIR R4 custodian. Preserve the device, subject,
+  observation identifier and sample time in canonical flat claims.
+
+- Start and check reviewed professional wallet presentations using a fresh
+  registered-profile proof and a pinned verifier request origin.
+
+- Request and validate authorization-code wallet offers for registered
+  professionals and return the standard by-value wallet launch URI.
+
+- Let a registered professional request a configured wallet credential type
+  through the existing tenant offer endpoint.
+
+## 0.7.3 - 2026-12-02
+
+- Read and update the signed employee’s own presentation name through the
+  registered workforce client. Confirm writes with an independent read and
+  accept only the alternate-name receipt.
+
 ## 0.7.2 - 2026-11-25
 
 - Withdraw one offering and retrieve its retained versions from an open,

@@ -11,7 +11,7 @@ import {SchemaOrgPersonClaim as Person,SchemaOrgIndividualProductClaim as Produc
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {MultichannelPermissionRoleClaims} from 'sos-data-utils-ts/multichannel-permission-forms'
 import {Isco08Occupations} from 'antifraud-data-utils-ts'
-import {GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
+import {GatewayRequestEntryTypes,GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 
 const ctx={tenantId:safe.tenantId,jurisdiction:'ES-MD',sector:'health-care'}
@@ -295,3 +295,50 @@ for(const invalidRole of ['ISCO-08|9999','unsupported|2131','ISCO-08|2131|extra'
  const recipient=new WorkforceClient({...options('http://127.0.0.1:1'),clientId:undefined,tenantIssuer:undefined,transportProfile:'pre-dcr-didcomm-encrypted',issuerDid:grant.employeeDid,fetchImpl:async()=>{calls++;throw new Error('unexpected request')}});
  await assert.rejects(recipient.enrollEmployeeDevice({grant,verifiedContact:email,activationCode:'synthetic-activation-code',clientInstanceId:'synthetic-installation',publicJwks:[],redirectUris:['https://example.invalid/auth']}),/workforce_recipient_grant_invalid/u);assert.equal(calls,0);
 });
+
+test('uses the registered employee as self-alias target and confirms the write with a distinct read', async () => {
+ const actorDid = employeeDid(email)
+ const employeeClientId = 'registered-employee-client'
+ const alternateName = safe.individualGivenName
+ const path = `/${ctx.tenantId}/cds-${ctx.jurisdiction}/v1/${ctx.sector}/entity/org.schema/Employee/_batch`
+ const operations = []
+ const threads = new Set()
+ let saved = ''
+ let receiptClaims
+ await serve(async (req, res, message) => {
+  assert.equal(message.iss, actorDid)
+  assert.equal(message.aud, providerDid)
+  assert.equal(message.client_id, employeeClientId)
+  if (req.url === path) {
+   const [entry] = message.body.data
+   assert.equal(message.body.data.length, 1)
+   assert.equal(entry.type, GatewayRequestEntryTypes.EmployeeForm)
+   // No browser-chosen workforce identifier or claim other than alternateName crosses the boundary.
+   assert.deepEqual(entry.resource, entry.request.method === 'PATCH'
+    ? { resourceType: 'Employee', meta: { claims: { [Person.AlternateName]: alternateName } } }
+    : { resourceType: 'Employee' })
+   assert.equal(threads.has(message.thid), false)
+   threads.add(message.thid)
+   operations.push(entry.request.method)
+   if (entry.request.method === 'PATCH') saved = alternateName
+   res.writeHead(202); res.end('{}'); return
+  }
+  assert.equal(req.url, path + '-response')
+  assert.equal(threads.has(message.thid), true)
+  reply(res, { ...envelope(message, tenantIssuer, []), body: { resourceType: 'Bundle', type: 'batch-response', data: [
+   { type: GatewayRequestEntryTypes.EmployeeForm, response: { status: '200' }, resource: {
+    id: safe.resourceUuid, type: 'Person', meta: { claims: receiptClaims ?? { [Person.AlternateName]: saved } },
+   } },
+  ] } })
+ }, async baseUrl => {
+  const client = new WorkforceClient({ ...options(baseUrl), issuerDid: actorDid, clientId: employeeClientId })
+  assert.deepEqual(await client.readOwnEmployeeAlternateName({ intervalMs: 0 }), { employeeResourceId: safe.resourceUuid, alternateName: '' })
+  assert.deepEqual(await client.updateOwnEmployeeAlternateName(' ' + alternateName + ' ', { intervalMs: 0 }),
+   { employeeResourceId: safe.resourceUuid, alternateName })
+  assert.deepEqual(operations, ['GET', 'PATCH', 'GET'])
+  receiptClaims = { [Person.AlternateName]: alternateName, [Person.FamilyName]: 'Unexpected legal name' }
+  await assert.rejects(client.readOwnEmployeeAlternateName({ intervalMs: 0 }), /workforce_employee_alternate_name_receipt_invalid/)
+  await assert.rejects(client.updateOwnEmployeeAlternateName('embedded\nnewline', { intervalMs: 0 }), /workforce_employee_alternate_name_invalid/)
+  assert.deepEqual(operations, ['GET', 'PATCH', 'GET', 'GET'])
+ })
+})

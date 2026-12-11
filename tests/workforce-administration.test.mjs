@@ -33,7 +33,7 @@ const employeeRow=()=>({type:'Employee-search-response-v1.0',response:{status:'2
 const licenseRow=()=>({type:'License-search-response-v1.0',response:{status:'200'},resource:{id:'synthetic-employee-seat',meta:{status:'active',maxDevices:2,subjectId:safe.resourceUuid,
  claims:{[Offer.SerialNumber]:'synthetic-employee-seat',[Product.Category]:'professional',[Product.AdditionalType]:'web',[Person.Telephone]:phone.contact,[Person.OccupationIdentifierValue]:role},
  deviceBindings:[{clientId:'synthetic-employee-client',clientInstanceId:'synthetic-employee-installation',status:'active',deviceInfo:{clientInstanceId:'synthetic-employee-installation',model:'Phone',os:'SyntheticOS',osVersion:'1'},activatedAt:123}]}}})
-async function fixture(handler){
+async function fixture(handler, hostCoverage = ctx.jurisdiction){
  const callerContext=walletContext('synthetic-admin-caller'),tenantContext=walletContext('synthetic-admin-tenant'),hostContext=walletContext('synthetic-admin-host')
  let callerPublic
  const tenant=new OrganizationRegistrationWallet({resolveRecipientJwk:async()=>callerPublic.encryption})
@@ -69,7 +69,7 @@ async function fixture(handler){
  const options={baseUrl:'https://example.invalid',ctx:{...ctx},providerDid,gatewayDid:providerDid,dcrResponseIssuer:hostDid,tenantIssuer,
   issuerDid:controllerDid,bearerToken:'synthetic-verified-phone-controller-token',clientId:'synthetic-controller-client',transportProfile:'registered-didcomm-encrypted',
   secureTransportAdapter:adapter(providerDid,tenantPublic.signing),fetchImpl,
-  hostRegistry:{hostDid,jurisdiction:'ES-MD',hostNetwork:'test-network',responseIssuer:hostDid,secureTransportAdapter:adapter(hostDid,hostPublic.signing)}}
+  hostRegistry:{hostDid,jurisdiction:hostCoverage,hostNetwork:'test-network',responseIssuer:hostDid,secureTransportAdapter:adapter(hostDid,hostPublic.signing)}}
  return {options,messages,client:new WorkforceClient(options)}
 }
 
@@ -369,6 +369,17 @@ test('keeps Offer then explicit paid Order on the existing host route and never 
  const submit=f.messages.filter(row=>!row.path.endsWith('-response'))
  assert.match(submit[0].path,/\/Offer\/_create$/u);assert.match(submit[1].path,/^\/host\/.*\/Order\/_batch$/u)
  assert.ok(submit.every(row=>!row.path.includes('/_add')))
+})
+test('confirms a registered workforce Order on a World host while keeping the tenant jurisdiction', async () => {
+ const world = '001'
+ const f = await fixture(async () => ({ iss: hostDid, body: { data: [{
+  type: 'Organization-order-response-v1.0', response: { status: '201' },
+  resource: { resourceType: 'Bundle', meta: { claims: { [Order.AcceptedOfferIdentifier]: 'synthetic-offer' } } },
+ }] } }), world)
+ await f.client.confirmLicenseOrder({ offerId: 'synthetic-offer', additionalClaims: {} }, { intervalMs: 0 })
+ assert.equal(f.messages[0].path, `/host/cds-${world}/v1/test-network/registry/org.schema/Order/_batch`)
+ assert.equal(f.options.ctx.jurisdiction, ctx.jurisdiction)
+ assert.throws(() => new WorkforceClient({ ...f.options, hostRegistry: { ...f.options.hostRegistry, jurisdiction: '0001' } }), /workforce_host_registry_context_invalid/u)
 })
 test('reads authoritative organization counters through its configured host without replacing tenant provider identity',async()=>{
  need('organizationLifecycle')

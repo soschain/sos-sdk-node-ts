@@ -1,6 +1,6 @@
 {
   "name": "sos-sdk-node-ts",
-  "version": "0.7.2",
+  "version": "0.8.1",
   "description": "Product-neutral Node adapters shared by SOSChain, Vet and UHC runtimes",
   "license": "Apache-2.0",
   "author": "Connecting Solution & Applications Ltd",
@@ -12,6 +12,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./emergency-access": {
+      "types": "./dist/emergency-access.d.ts",
+      "default": "./dist/emergency-access.js"
+    },
     "./approved-proof-of-age-vault": {
       "types": "./dist/approved-proof-of-age-vault.d.ts",
       "default": "./dist/approved-proof-of-age-vault.js"
@@ -108,6 +112,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./linked-device-heart-rate": {
+      "types": "./dist/linked-device-heart-rate.d.ts",
+      "default": "./dist/linked-device-heart-rate.js"
+    },
     "./emergency-dispatch": {
       "types": "./dist/emergency-dispatch.d.ts",
       "default": "./dist/emergency-dispatch.js"
@@ -194,8 +202,8 @@
     "express": "4.22.3",
     "fhir-data-utils-ts": "0.8.0",
     "livekit-server-sdk": "2.19.2",
-    "sos-data-utils-ts": "0.8.8",
-    "sos-sdk-core-ts": "0.8.3",
+    "sos-data-utils-ts": "0.8.10",
+    "sos-sdk-core-ts": "0.8.6",
     "tasks-core-node-ts": "0.1.3",
     "web-push": "4.0.0"
   },
