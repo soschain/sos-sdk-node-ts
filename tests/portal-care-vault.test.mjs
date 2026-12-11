@@ -152,3 +152,46 @@ test('section-scoped viewers share authorized Encounter data but cannot mutate o
   assert.equal((await tasksOnly.notifications())[0].resourceReference,f.entries[2].reference)
   await assert.rejects(tasksOnly.acknowledge((await f.provider.notifications()).find(n=>n.resourceReference===f.entries[1].reference).id),/forbidden/)
 })
+
+test('opened encounter text is exchanged by authorized parties, sealed, and idempotent', async () => {
+  const {createAesGcmProfileSealer}=await import('../dist/profile-sealer.js')
+  const sealer=createAesGcmProfileSealer(new Uint8Array(32).fill(42))
+  const controller=`RelatedPerson/${examples.resourceUuid}`
+  const clinician=`PractitionerRole/${examples.organizationScopedResources.serviceUuid}`
+  const organization=`Organization/${examples.organizationScopedResources.placeUuid}`
+  function threadAccess(author,recipient) {
+    return {sealer:async()=>sealer,authorize:async()=>({author,recipient,senderName:author,canSend:true})}
+  }
+  const f=fixture({threadAccess:threadAccess(controller,organization),threadInboxRecipient:controller})
+  const encounter=f.entries.find(entry=>entry.resourceType==='Encounter')
+  assert.ok(encounter)
+  const open={...encounter,claims:{...encounter.claims,[EncounterClaim.Status]:EncounterStatusR5.InProgress,
+    [EncounterClaim.ActualPeriodStart]:new Date(f.current()).toISOString(),[EncounterClaim.ServiceProvider]:organization}}
+  await f.provider.seed([open])
+  const peer=new PortalCareVaultProvider({...f.context,threadAccess:threadAccess(clinician,controller),threadInboxRecipient:organization})
+  const input={encounterReference:open.reference,operationId:examples.resourceUuid,text:'I have arrived.'}
+  const first=await f.provider.sendThreadMessage(input)
+  assert.deepEqual(await f.provider.sendThreadMessage(input),first)
+  await assert.rejects(f.provider.sendThreadMessage({...input,text:'Different message'}),/conflict/)
+  const reply=await peer.sendThreadMessage({...input,text:'We will see you soon.'})
+  const controllerNotices=await f.provider.notifications()
+  const peerNotices=await peer.notifications()
+  assert.deepEqual(controllerNotices.map(notice=>notice.id),[reply.id])
+  assert.deepEqual(peerNotices.map(notice=>notice.id),[first.id])
+  assert.doesNotMatch(JSON.stringify([...controllerNotices,...peerNotices]),/I have arrived|We will see you soon/)
+  await assert.rejects(f.provider.acknowledge(first.id),/care_notification_not_found/)
+  await f.provider.acknowledge(reply.id)
+  assert.ok((await f.provider.notifications())[0].readAt)
+  const controllerView=await f.provider.readThreadMessages(open.reference)
+  const peerView=await peer.readThreadMessages(open.reference)
+  assert.equal(controllerView.messages.find(message=>message.id===first.id).direction,'outgoing')
+  assert.equal(peerView.messages.find(message=>message.id===first.id).direction,'incoming')
+  assert.equal(controllerView.messages.length,2)
+  assert.equal(controllerView.messages.find(message=>message.direction==='incoming').text,'We will see you soon.')
+  const rows=await f.store.query(`${f.provider.collectionNames.communications}_threads`,{})
+  assert.equal(rows.length,2)
+  assert.doesNotMatch(JSON.stringify(rows),/I have arrived|We will see you soon/)
+  const denied=new PortalCareVaultProvider({...f.context,threadAccess:{sealer,authorize:async()=>{throw new Error('care_thread_forbidden')}}})
+  await assert.rejects(denied.readThreadMessages(open.reference),/care_thread_forbidden/)
+  await assert.rejects(denied.sendThreadMessage(input),/care_thread_forbidden/)
+})

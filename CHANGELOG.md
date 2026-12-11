@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Persist encounter messages and recipient alerts in the Demo exchange, using current encounter authorization and retry-safe encrypted storage.
+
+- Project a searchable clinical summary from current authorized section and resource pairs without returning the original documents or their issuance authority.
+
 ## 0.8.0 - 2026-12-06
 
 - Accept trusted printed cards for routine device reads and verify that the issued grant retains the exact device and read scopes for the indexed patient.

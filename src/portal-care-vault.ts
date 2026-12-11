@@ -1,3 +1,4 @@
+import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import {createHash} from 'node:crypto'
 import {TaskService,type TaskRecord,type TaskRepository,type ListTasksQuery} from 'tasks-core-node-ts'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
@@ -27,6 +28,7 @@ export type PortalCareStoredResource=Readonly<{
 export type PortalCareNotification=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
   kind:'care';resourceReference:string;occurredAt:string;readAt?:string
+  threadRecipient?:string
   communication:ReturnType<typeof createCommMsgExtendedDraft>['message']
 }>
 export type PortalCareSaveOptions=Readonly<{expectedRevision?:number;remindAt?:string|null}>
@@ -37,8 +39,23 @@ export type PortalEmergencyTriageMutation=Readonly<{
   operationId:string;taskReference:string;expectedRevision:number;action:EmergencyTriageAction;responderReference:string
   escalationOwnerReference?:string;encounterExpectedRevision?:number
 }>
+export type PortalCareThreadMessage=Readonly<{
+  id:string;encounterReference:string;createdAt:string;text:string;direction:'incoming'|'outgoing';senderName:string
+}>
+export type PortalCareThread=Readonly<{canSend:boolean;messages:readonly PortalCareThreadMessage[]}>
+type ThreadAccess=Readonly<{
+  sealer():Promise<ServerProfileSealer>
+  authorize(transaction:IVaultRepository,encounter:FlatClaimResourceEntry):Promise<Readonly<{
+    author:string;recipient:string;senderName:string;canSend:boolean
+  }>>
+}>
+type SealedThreadMessage=Readonly<{id:string;threadKey:string;createdAt:string;expiresAt:number;sealed:string}>
+type OpenThreadMessage=Readonly<{communication:ReturnType<typeof createCommMsgExtendedDraft>['message'];senderName:string}>
+
 export type PortalCareOperation=
   | Readonly<{kind:'search';resourceType:PortalCareResourceType}>
+  | Readonly<{kind:'thread-messages';encounterReference:string}>
+  | Readonly<{kind:'send-thread-message';encounterReference:string;operationId:string;text:string}>
   | Readonly<{kind:'save';entry:FlatClaimResourceEntry;mode:'create'|'update';options?:PortalCareSaveOptions}>
   | Readonly<{kind:'encounter';mutation:PortalEncounterMutation}>
   | Readonly<{kind:'emergency';request:PortalEmergencyRequestInput}>
@@ -48,6 +65,8 @@ export type PortalCareOperation=
   | Readonly<{kind:'tick'}>
 export type PortalCareOperationResult=
   | Readonly<{kind:'resources';resources:readonly PortalCareStoredResource[]}>
+  | Readonly<{kind:'thread-messages';thread:PortalCareThread}>
+  | Readonly<{kind:'thread-message';message:PortalCareThreadMessage}>
   | Readonly<{kind:'notifications';notifications:readonly PortalCareNotification[]}>
   | Readonly<{kind:'acknowledged'}>
   | Readonly<{kind:'tick';dispatched:number}>
@@ -58,6 +77,8 @@ export type PortalCareVaultOptions=Readonly<{
   assertAccess:(transaction:IVaultRepository,action:'read'|'write',resourceType?:PortalCareResourceType)=>Promise<void>
   /** Optional provider/section boundary within an already authorized subject. */
   assertResourceAccess?:(transaction:IVaultRepository,action:'read'|'write',entry:FlatClaimResourceEntry)=>Promise<void>
+  threadInboxRecipient?:string
+  threadAccess?:ThreadAccess
   now?:()=>number
   /** Called before care writes, inside their transaction; the owning delivery port may enqueue one wake-up. */
   enqueueNotice?:(transaction:IVaultRepository,notice:PortalCareNotification)=>Promise<void>
@@ -336,6 +357,86 @@ export class PortalCareVaultProvider {
     return [...await this.search('Encounter'),...await this.search('EncounterHistory')]
   }
 
+  /** Read the encounter only through its recognized assignment and scope. */
+  async readThreadMessages(encounterReference:string):Promise<PortalCareThread>{
+    return this.options.store.runTransaction(async transaction=>{
+      const context=await this.threadContext(transaction,encounterReference)
+      const rows=await transaction.query<SealedThreadMessage>(this.threadCollection,{where:[{attribute:'threadKey',equals:context.threadKey}]})
+      const messages=await Promise.all(rows.filter(row=>row.threadKey===context.threadKey&&row.expiresAt>this.now())
+        .sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id)).slice(0,100)
+        .map(async row=>this.threadMessage(row,context,await this.openThreadMessage(row,context))))
+      return {canSend:context.canSend,messages}
+    })
+  }
+
+  async sendThreadMessage(input:Readonly<{encounterReference:string;operationId:string;text:string}>):Promise<PortalCareThreadMessage>{
+    const text=typeof input.text==='string'?input.text.trim():''
+    if(!text||text.length>2000||typeof input.operationId!=='string'||!/^[a-zA-Z0-9_-]{16,128}$/u.test(input.operationId))
+      throw new TypeError('care_thread_message_invalid')
+    return this.options.store.runTransaction(async transaction=>{
+      const context=await this.threadContext(transaction,input.encounterReference)
+      if(!context.canSend)throw Object.assign(new Error('care_thread_send_forbidden'),{status:403})
+      const id=hash(JSON.stringify([context.threadKey,context.author,input.operationId]))
+      const prior=await transaction.get<SealedThreadMessage>(this.threadCollection,id)
+      if(prior){
+        const message=this.threadMessage(prior,context,await this.openThreadMessage(prior,context))
+        if(message.text!==text)throw Object.assign(new Error('care_thread_message_conflict'),{status:409})
+        return message
+      }
+      const createdAt=new Date(this.now()).toISOString()
+      const {message:communication}=createCommMsgExtendedDraft({
+        messageId:id,thid:context.threadKey,subject:canonicalClinicalSubjectReference(this.options.subjectIdentifier),
+        sender:context.author,recipient:context.recipient,createdAt,sent:createdAt,
+        claims:{[CommunicationClaim.About]:input.encounterReference,[CommunicationClaim.ContentString]:text},
+      })
+      const value={communication,senderName:context.senderName}
+      const row={id,threadKey:context.threadKey,createdAt,expiresAt:context.expiresAt,
+        sealed:await context.sealer.seal(JSON.stringify(value),JSON.stringify([context.threadKey,id]))}
+      const notice:PortalCareNotification={
+        id,kind:'care',scopeKey:this.options.scopeKey,subjectIdentifier:this.options.subjectIdentifier,generationId:this.options.generationId,
+        expiresAt:row.expiresAt,resourceReference:input.encounterReference,occurredAt:createdAt,threadRecipient:context.recipient,
+        communication:createCommMsgExtendedDraft({messageId:id,thid:context.threadKey,subject:this.options.subjectIdentifier,
+          createdAt,sent:createdAt,claims:{[CommunicationClaim.About]:input.encounterReference}}).message,
+      }
+      await this.options.enqueueNotice?.(transaction,notice)
+      await transaction.put(this.threadCollection,row)
+      await transaction.put(this.collectionNames.communications,notice)
+      return this.threadMessage(row,context,value)
+    })
+  }
+
+  private get threadCollection(){return `${this.collectionNames.communications}_threads`}
+
+  private async threadContext(transaction:IVaultRepository,encounterReference:string){
+    if(typeof encounterReference!=='string'||!/^Encounter\/[a-zA-Z0-9._-]{1,128}$/u.test(encounterReference))
+      throw new TypeError('care_thread_reference_invalid')
+    await this.authorize(transaction,'read','Encounter')
+    const access=this.options.threadAccess
+    if(!access)throw Object.assign(new Error('care_thread_forbidden'),{status:403})
+    const id=hash([this.options.scopeKey,this.options.generationId,this.options.subjectIdentifier,encounterReference].join('\0'))
+    const row=await transaction.get<PortalCareStoredResource>(this.collectionNames.resources,id)
+    if(!row||!this.owns(row)||row.expiresAt<=this.now()||row.entry.reference!==encounterReference
+      ||row.entry.resourceType!=='Encounter'||!row.entry.claims[EncounterClaim.ActualPeriodStart])
+      throw new Error('care_thread_not_found')
+    await this.options.assertResourceAccess?.(transaction,'read',row.entry)
+    const authorized=await access.authorize(transaction,row.entry)
+    return {...authorized,encounterReference,expiresAt:row.expiresAt,threadKey:id,sealer:await access.sealer(),
+      canSend:authorized.canSend&&!terminal(row.entry)&&row.entry.claims[EncounterClaim.Status]!==EncounterStatusR5.Discharged}
+  }
+
+  private async openThreadMessage(row:SealedThreadMessage,context:{threadKey:string;sealer:ServerProfileSealer}):Promise<OpenThreadMessage>{
+    return JSON.parse(await context.sealer.unseal(row.sealed,JSON.stringify([context.threadKey,row.id]))) as OpenThreadMessage
+  }
+
+  private threadMessage(row:SealedThreadMessage,context:{encounterReference:string;author:string},value:OpenThreadMessage):PortalCareThreadMessage{
+    const claims=value.communication.body.data[0]?.resource.meta.claims
+    const text=claims?.[CommunicationClaim.ContentString]
+    if(typeof text!=='string'||claims?.[CommunicationClaim.About]!==context.encounterReference)
+      throw new Error('care_thread_integrity_error')
+    return {id:row.id,encounterReference:context.encounterReference,createdAt:row.createdAt,text,
+      direction:claims[CommunicationClaim.Sender]===context.author?'outgoing':'incoming',senderName:value.senderName}
+  }
+
   async notifications():Promise<readonly PortalCareNotification[]>{
     return this.options.store.runTransaction(async transaction=>{
       await this.authorize(transaction,'read')
@@ -343,7 +444,8 @@ export class PortalCareVaultProvider {
       const references=new Set((await this.resources(transaction)).map(row=>row.entry.reference))
       const visible:PortalCareNotification[]=[]
       for(const row of rows){
-        if(this.owns(row)&&references.has(row.resourceReference)&&await this.canRead(transaction,resourceTypeOf(row.resourceReference)))visible.push(row)
+        if(this.owns(row)&&(!row.threadRecipient||row.threadRecipient===this.options.threadInboxRecipient)
+          &&references.has(row.resourceReference)&&await this.canRead(transaction,resourceTypeOf(row.resourceReference)))visible.push(row)
       }
       return visible.sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt))
     })
@@ -354,7 +456,7 @@ export class PortalCareVaultProvider {
     await this.options.store.runTransaction(async transaction=>{
       await this.authorize(transaction,'read')
       const notice=await transaction.get<PortalCareNotification>(this.collectionNames.communications,id)
-      if(!notice||!this.owns(notice))throw new Error('care_notification_not_found')
+      if(!notice||!this.owns(notice)||notice.threadRecipient&&notice.threadRecipient!==this.options.threadInboxRecipient)throw new Error('care_notification_not_found')
       await this.authorize(transaction,'read',resourceTypeOf(notice.resourceReference))
       if(!notice.readAt)await transaction.put(this.collectionNames.communications,{...notice,readAt:new Date(this.now()).toISOString()})
     })
@@ -489,8 +591,10 @@ export class PortalCareVaultProvider {
 /** Shared operation boundary; callers supply the already authorized provider, never browser authority flags. */
 export async function executePortalCareOperation(provider:PortalCareVaultProvider,input:PortalCareOperation):Promise<PortalCareOperationResult>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new TypeError('care_operation_invalid')
-  const allowed:Record<string,readonly string[]>={search:['kind','resourceType'],save:['kind','entry','mode','options'],encounter:['kind','mutation'],emergency:['kind','request'],'emergency-triage':['kind','mutation'],notifications:['kind'],acknowledge:['kind','id'],tick:['kind']}
+  const allowed:Record<string,readonly string[]>={search:['kind','resourceType'],'thread-messages':['kind','encounterReference'],'send-thread-message':['kind','encounterReference','operationId','text'],save:['kind','entry','mode','options'],encounter:['kind','mutation'],emergency:['kind','request'],'emergency-triage':['kind','mutation'],notifications:['kind'],acknowledge:['kind','id'],tick:['kind']}
   if(!allowed[input.kind]||Object.keys(input).some(key=>!allowed[input.kind].includes(key)))throw new TypeError('care_operation_invalid')
+  if(input.kind==='thread-messages')return {kind:'thread-messages',thread:await provider.readThreadMessages(input.encounterReference)}
+  if(input.kind==='send-thread-message')return {kind:'thread-message',message:await provider.sendThreadMessage(input)}
   if(input.kind==='search')return {kind:'resources',resources:await provider.search(input.resourceType)}
   if(input.kind==='encounter')return {kind:'resources',resources:await provider.mutateEncounter(input.mutation)}
   if(input.kind==='emergency')return {kind:'resources',resources:await provider.requestEmergency(input.request)}

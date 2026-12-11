@@ -1,6 +1,8 @@
 // Flow contract: one canonical transactional vault retains the original immutable R4 document and revision, while every save/read/replay rechecks current subject/organization/assignment authority; authenticated Demo peers share that same store without granting authority from submitted Bundle fields or caller role codes.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {FhirCodeSystems} from 'fhir-data-utils-ts'
+import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import * as sdk from '../dist/index.js'
 import {TransactionalMemoryVaultRepository} from '../dist/transactional-vault.js'
 import {buildDemoWorkspaceScope} from 'sos-data-utils-ts/demo-workspace-scope'
@@ -52,3 +54,50 @@ test('independent original-reader factory requires only selected-owner context a
 })
 
 test('owner-original lifetime follows the card generation rather than a short clinician admission lease',async()=>{const Provider=providerType(),f=fixture();await new Provider(f.options).saveDocument(f.command);f.state.now+=31_000;f.state.allowed=false;const options=originalReaderOptions(f),reader=sdk.createPortalClinicalDocumentOriginalReader({store:f.store,scopeKey:options.scopeKey,subjectIdentifier:options.subjectIdentifier,generationId:options.generationId,expiresAt:options.expiresAt,readerActorIdentifier:options.readerActorIdentifier,authorizeOriginalRead:options.authorizeOriginalRead,now:options.now});assert.deepEqual((await reader.readOriginalDocument({documentReference})).bundle,f.command.bundle);await assert.rejects(new Provider(f.options).readAuthorizedDocument({documentReference}),/forbidden/);f.state.now=f.options.expiresAt+1;await assert.rejects(reader.readOriginalDocument({documentReference}),/expired/)})
+
+
+test('projects only granted IPS coordinates while leaving original document custody independent',async()=>{
+ const Provider=providerType(),f=fixture()
+ const allowedSection=HealthcareCoreSections.VitalSigns.code
+ const deniedSection='30954-2'
+ const procedureSection='47519-4'
+ const code=value=>({coding:[{system:FhirCodeSystems.Loinc,code:value}]})
+ let licensed=true,granted=true
+ f.command.bundle.entry[0].resource.section[0].code=code(procedureSection)
+ const provider=new Provider({...f.options,authorize:async (...args)=>{
+  const authority=await f.options.authorize(...args)
+  return {...authority,licensedClinicalAuthor:licensed,permittedResourceTypes:[...authority.permittedResourceTypes,'Observation']}
+ },summaryAccess:async transaction=>{
+  assert.ok(transaction)
+  if(!granted)return {coordinates:[],bundles:[]}
+  const visible=`Observation/${safe.demoOrganizationUuids.publicHealth}`
+  const hidden=`Observation/${safe.demoOrganizationUuids.publicSafety}`
+  return {coordinates:[{resourceType:'Procedure',sectionCode:procedureSection},{resourceType:'Observation',sectionCode:allowedSection}],bundles:[{
+   resourceType:'Bundle',type:'document',entry:[
+    {resource:{resourceType:'Composition',subject:{reference:subject},section:[
+     {title:'Visible readings',code:code(allowedSection),text:{div:'section narrative must stay private'},entry:[{reference:visible}]},
+     {title:'Private laboratory results',code:code(deniedSection),entry:[{reference:hidden}]},
+    ]}},
+    {fullUrl:visible,resource:{resourceType:'Observation',id:safe.demoOrganizationUuids.publicHealth,status:'final',subject:{reference:subject},code:{text:'Visible reading'}}},
+    {fullUrl:hidden,resource:{resourceType:'Observation',id:safe.demoOrganizationUuids.publicSafety,status:'final',subject:{reference:subject},code:{text:'Private result'}}},
+   ],
+  }]}
+ }})
+ const original=await provider.saveDocument(f.command)
+ const bearer='synthetic-peer-clinical-document-token-32-characters',participant={actorIdentifier:person,profileId:'dentist',organizationReference:organization,verifiedPhone:safe.phoneE164}
+ const handler=sdk.createPortalDemoExchangeHandler({exchange:new sdk.PortalDemoExchange({store:f.store}),scope,bearer,clinicalDocumentProviderFactory:async()=>provider})
+ const client=new sdk.PortalDemoExchangeClient({baseUrl:'http://localhost:4317',bearer,fetchImpl:async(url,init)=>handler(new Request(url,init))})
+ const readSummary=()=>client.clinicalDocument(scope,f.options.subjectIdentifier,participant,{kind:'read-summary'})
+ const result=await readSummary()
+ assert.equal(result.kind,'summary')
+ assert.equal(result.bundle.type,'collection')
+ assert.deepEqual(result.bundle.entry.map(entry=>entry.resource.resourceType),['Composition','Observation','Procedure'])
+ const serialized=JSON.stringify(result)
+ assert.match(serialized,/Visible reading/)
+ assert.doesNotMatch(serialized,/Private result|Private laboratory|section narrative|authorizationRevision|clinicalCreatorBinding|original-business-identity/)
+ assert.deepEqual((await provider.readAuthorizedDocument({documentReference})).bundle,original.bundle)
+ granted=false
+ await assert.rejects(readSummary(),{message:'care_document_summary_forbidden',status:403})
+ licensed=false
+ await assert.rejects(readSummary(),{message:'care_document_authority_forbidden',status:403})
+})

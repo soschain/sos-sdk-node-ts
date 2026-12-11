@@ -5,11 +5,14 @@ import {normalizeClinicalCreatorBinding} from 'sos-sdk-core-ts/clinical-creator'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
 import type {AuthorizedClinicalDocument} from './clinical-document-health-card.js'
+import {projectClinicalSummary,type PortalClinicalSummaryCoordinate} from './portal-clinical-document-summary.js'
 
 export type PortalClinicalDocumentAuthority=Omit<AuthorizedClinicalDocument,'documentReference'|'revision'|'bundle'>
 export type PortalClinicalDocumentSave=Readonly<{operationId:string;documentReference:string;expectedRevision?:string;bundle:FhirBundle}>
 export type PortalClinicalDocumentOperation=Readonly<{kind:'save';command:PortalClinicalDocumentSave}>|Readonly<{kind:'read';documentReference:string}>
 export type PortalClinicalDocumentResult=Readonly<{kind:'document';document:AuthorizedClinicalDocument|undefined}>
+export type PortalClinicalSummaryOperation=Readonly<{kind:'read-summary'}>
+export type PortalClinicalSummaryResult=Readonly<{kind:'summary';bundle:FhirBundle}>
 export type PortalOriginalClinicalDocument=Pick<AuthorizedClinicalDocument,'documentReference'|'revision'|'bundle'>
 export type PortalClinicalDocumentOriginalReadAuthority=Readonly<{authorizationRevision:string;subjectReference:string;readerActorIdentifier:string}>
 export type PortalClinicalDocumentOriginalReaderOptions=Readonly<{store:TransactionalVaultRepository;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number;readerActorIdentifier:string;now?:()=>number;authorizeOriginalRead:(transaction:IVaultRepository,documentReference:string)=>Promise<PortalClinicalDocumentOriginalReadAuthority>}>
@@ -21,6 +24,8 @@ export type PortalClinicalDocumentVaultOptions=Readonly<{
  authorize:(transaction:IVaultRepository,action:'read'|'write',documentReference:string)=>Promise<PortalClinicalDocumentAuthority>
  /** Owner-local native section/resource permission check; injected hosts must inspect the actual original, never only its resource-type set. */
  assertDocumentAccess?:(transaction:IVaultRepository,action:'read'|'write',document:Readonly<{documentReference:string;bundle:FhirBundle}>)=>Promise<void>
+ /** Owner-local Consent coordinates and current summary sources, read in the same transaction. */
+ summaryAccess?:(transaction:IVaultRepository)=>Promise<Readonly<{coordinates:readonly PortalClinicalSummaryCoordinate[];bundles:readonly FhirBundle[]}>>
 }>
 type StoredDocument={id:string;kind:'document';scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number;organizationReference:string;authorIdentifier:string;actorIdentifier:string;documentReference:string;revision:string;bundle:FhirBundle}
 type Receipt={id:string;kind:'operation';fingerprint:string;documentId:string;revision:string;bundle:FhirBundle;actorIdentifier:string}
@@ -62,10 +67,15 @@ export class PortalClinicalDocumentVaultProvider {
    if(resource.resourceType==='PractitionerRole'&&identifiesAssignment&&(!object(resource.practitioner)||typeof resource.practitioner.reference!=='string'||!subjectEqual(resource.practitioner.reference,authority.clinicalCreatorBinding.actorIdentifier)||!object(resource.organization)||resource.organization.reference!==authority.organizationReference))fail('binding_forbidden')
   }
  }
- private checkedStored(row:StoredDocument|undefined,reference:string,authority:PortalClinicalDocumentAuthority):StoredDocument|undefined{
+ private checkedBinding(row:StoredDocument|undefined,reference:string,authority:PortalClinicalDocumentAuthority):StoredDocument|undefined{
   if(!row)return undefined
   if(row.kind!=='document'||row.id!==this.documentId(reference)||row.scopeKey!==this.options.scopeKey||row.subjectIdentifier!==this.options.subjectIdentifier||row.generationId!==this.options.generationId||row.organizationReference!==this.options.organizationReference||row.authorIdentifier!==this.options.authorIdentifier||row.actorIdentifier!==authority.clinicalCreatorBinding.actorIdentifier||row.documentReference!==reference||!/^\d+$/u.test(row.revision)||row.expiresAt<=this.now())fail('binding_forbidden')
-  this.checkBundle(row.bundle,reference,authority);return row
+  return row
+ }
+ private checkedStored(row:StoredDocument|undefined,reference:string,authority:PortalClinicalDocumentAuthority):StoredDocument|undefined{
+  const stored=this.checkedBinding(row,reference,authority)
+  if(stored)this.checkBundle(stored.bundle,reference,authority)
+  return stored
  }
  private snapshot(row:Pick<StoredDocument,'documentReference'|'revision'|'bundle'>,authority:PortalClinicalDocumentAuthority):AuthorizedClinicalDocument{return structuredClone({...authority,documentReference:row.documentReference,revision:row.revision,bundle:row.bundle})}
  async readOriginalDocument(input:Readonly<{documentReference:string}>):Promise<PortalOriginalClinicalDocument|undefined>{
@@ -75,6 +85,33 @@ export class PortalClinicalDocumentVaultProvider {
  async readAuthorizedDocument(input:Readonly<{documentReference:string}>):Promise<AuthorizedClinicalDocument|undefined>{
   this.context(input.documentReference)
   return this.options.store.runTransaction(async transaction=>{const authority=await this.authority(transaction,'read',input.documentReference),row=this.checkedStored(await transaction.get<StoredDocument>(this.collectionNames.documents,this.documentId(input.documentReference)),input.documentReference,authority);if(!row)return undefined;await this.options.assertDocumentAccess?.(transaction,'read',structuredClone({documentReference:row.documentReference,bundle:row.bundle}));return this.snapshot(row,authority)})
+ }
+ async readAuthorizedSummary():Promise<FhirBundle>{
+  const reference='patient-summary'
+  this.context(reference)
+  const summaryAccess=this.options.summaryAccess
+  if(!summaryAccess)fail('summary_forbidden')
+  return this.options.store.runTransaction(async transaction=>{
+   const authority=await this.authority(transaction,'read',reference)
+   const {coordinates,bundles}=await summaryAccess(transaction)
+   const allowed=coordinates.filter(value=>authority.permittedResourceTypes.includes(value.resourceType))
+   if(!allowed.length)fail('summary_forbidden')
+   const where=[
+    {attribute:'scopeKey',equals:this.options.scopeKey},
+    {attribute:'subjectIdentifier',equals:this.options.subjectIdentifier},
+    {attribute:'generationId',equals:this.options.generationId},
+    {attribute:'organizationReference',equals:this.options.organizationReference},
+    {attribute:'authorIdentifier',equals:this.options.authorIdentifier},
+    {attribute:'actorIdentifier',equals:authority.clinicalCreatorBinding.actorIdentifier},
+   ]
+   const rows=await transaction.query<StoredDocument>(this.collectionNames.documents,{where})
+   const originals=rows.map(row=>{
+    this.checkedBinding(row,row.documentReference,authority)
+    if(!validateR4DocumentBundleStructure(row.bundle).ok)fail('bundle_invalid')
+    return row.bundle
+   })
+   return projectClinicalSummary(authority.subjectReference,allowed,[...bundles,...originals])
+  })
  }
  async saveDocument(command:PortalClinicalDocumentSave):Promise<AuthorizedClinicalDocument>{
   if(!command||!text(command.operationId)||Object.keys(command).some(key=>!['operationId','documentReference','expectedRevision','bundle'].includes(key))||command.expectedRevision!==undefined&&!/^[1-9]\d*$/u.test(command.expectedRevision))fail('request_invalid')
@@ -93,10 +130,11 @@ export class PortalClinicalDocumentVaultProvider {
   })
  }
 }
-export async function executePortalClinicalDocumentOperation(provider:PortalClinicalDocumentVaultProvider,operation:PortalClinicalDocumentOperation):Promise<PortalClinicalDocumentResult>{
+export async function executePortalClinicalDocumentOperation(provider:PortalClinicalDocumentVaultProvider,operation:PortalClinicalDocumentOperation|PortalClinicalSummaryOperation):Promise<PortalClinicalDocumentResult|PortalClinicalSummaryResult>{
  if(!operation||typeof operation!=='object')fail('request_invalid')
  if(operation.kind==='save'&&Object.keys(operation).every(key=>['kind','command'].includes(key)))return {kind:'document',document:await provider.saveDocument(operation.command)}
  if(operation.kind==='read'&&Object.keys(operation).every(key=>['kind','documentReference'].includes(key)))return {kind:'document',document:await provider.readAuthorizedDocument({documentReference:operation.documentReference})}
+ if(operation.kind==='read-summary'&&Object.keys(operation).length===1)return {kind:'summary',bundle:await provider.readAuthorizedSummary()}
  return fail('request_invalid')
 }
 
