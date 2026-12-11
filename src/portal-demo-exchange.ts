@@ -22,7 +22,7 @@ import {normalizeSubjectRegistrationCommand,assertProvisionalSubjectRegistration
 import type {OrganizationSubjectRegisterCapability} from 'sos-data-utils-ts/organization-workflow-access'
 import {normalizePendingSubjectEvidenceCommand,assertPendingSubjectEvidenceReceipt,PendingSubjectEvidencePolicy,type PendingSubjectEvidenceCommand,type PendingSubjectEvidenceReceipt} from 'sos-data-utils-ts/provisional-subject-evidence'
 import {buildDidCommInlineBinaryAttachment,buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts/identity-assurance'
-import type {PortalClinicalDocumentVaultProvider,PortalClinicalDocumentOperation,PortalClinicalDocumentResult} from './portal-clinical-document-vault.js'
+import type {PortalClinicalDocumentVaultProvider,PortalClinicalDocumentOperation,PortalClinicalDocumentResult,PortalClinicalSummaryOperation,PortalClinicalSummaryResult} from './portal-clinical-document-vault.js'
 import type {PendingSubjectEvidenceUploadDocument} from './provisional-subject-evidence-vault.js'
 import {ManagerError} from 'sos-sdk-core-ts/manager-error'
 import type {PortalPatientDeviceCommand,PortalPatientDeviceResult} from './portal-patient-device-vault.js'
@@ -197,7 +197,7 @@ export class PortalDemoExchange {
 }
 
 /** These fields are supplied only by the authenticated peer BFF after resolving its protected profile. */
-export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext}>
+export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext;threadAuthorReference?:string}>
 
 /** BFF-only input: callers derive the account identifier from verified authentication, never a form field. */
 export function derivePortalDemoOrganizationIdentity(scopeKey:string,accountIdentifier:string,sector:string){
@@ -275,7 +275,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
       const declaredLength=request.headers.get('content-length')
       if(evidenceTransfer&&declaredLength!==null&&(!/^\d+$/u.test(declaredLength)||Number(declaredLength)>EVIDENCE_TRANSFER_LIMIT))return Response.json({error:'subject_registration_evidence_too_large'},{status:413})
       const text=evidenceTransfer?await boundedEvidenceText(request):await request.text();if(!evidenceTransfer&&Buffer.byteLength(text)>32_768) return Response.json({error:'demo_exchange_request_too_large'},{status:413})
-      const body=JSON.parse(text) as {operation:string;scope:DemoWorkspaceScope;cardNumber:string;subjectIdentifier:string;event:PortalRtcCallEvent;participant:PortalDemoCareParticipant;care:PortalCareOperation;clinicalDocument:PortalClinicalDocumentOperation;consent:PortalDemoConsentOperation;catalog:OrganizationCatalogVaultOperation;command:unknown;registrationId:string;documents:unknown;review:unknown;patientDevice:unknown}
+      const body=JSON.parse(text) as {operation:string;scope:DemoWorkspaceScope;cardNumber:string;subjectIdentifier:string;event:PortalRtcCallEvent;participant:PortalDemoCareParticipant;care:PortalCareOperation;clinicalDocument:PortalClinicalDocumentOperation|PortalClinicalSummaryOperation;consent:PortalDemoConsentOperation;catalog:OrganizationCatalogVaultOperation;command:unknown;registrationId:string;documents:unknown;review:unknown;patientDevice:unknown}
       if(evidenceTransfer&&body.operation!=='submitSubjectEvidence')throw new TypeError('subject_registration_evidence_transfer_invalid')
       collections(body.scope)
       if(body.scope.key!==options.scope.key) return Response.json({error:'demo_exchange_scope_forbidden'},{status:403})
@@ -398,7 +398,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
         :error instanceof SyntaxError||error instanceof TypeError?'demo_exchange_request_invalid':'demo_exchange_failed'
       const status=code==='demo_exchange_failed'?502:code==='subject_registration_evidence_too_large'?413:code==='subject_registration_evidence_expired'?410:code==='subject_registration_evidence_integrity'?409:['demo_care_provider_unavailable','care_document_provider_unavailable','demo_consent_provider_unavailable','demo_catalog_provider_unavailable','subject_registration_provider_unavailable','subject_registration_evidence_provider_unavailable'].includes(code)?503:['care_context_expired','care_document_context_expired'].includes(code)?401
         :code==='demo_card_not_found'||code.startsWith('care_')&&code.endsWith('_not_found')||code.startsWith('subject_registration_')&&code.endsWith('_not_found')?404
-          :/forbidden|required|identity_mismatch/u.test(code)?403:/transition_invalid|revision_conflict|resource_conflict|idempotency_conflict|request_conflict/u.test(code)?409:400
+          :/forbidden|required|identity_mismatch/u.test(code)?403:/transition_invalid|revision_conflict|resource_conflict|idempotency_conflict|request_conflict|^care_thread_message_conflict$/u.test(code)?409:400
       return Response.json({error:code},{status})
     }
   }
@@ -450,7 +450,9 @@ export class PortalDemoExchangeClient {
   listEvents(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoParticipant):Promise<PortalRtcCallEvent[]> {return this.call({operation:'listEvents',scope,subjectIdentifier,participant})}
   async submitEvent(scope:DemoWorkspaceScope,event:PortalRtcCallEvent,participant:PortalDemoParticipant):Promise<void> {await this.call({operation:'submitEvent',scope,event,participant})}
   care(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,care:PortalCareOperation):Promise<PortalCareOperationResult>{return this.call({operation:'care',scope,subjectIdentifier,participant,care})}
-  clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalDocumentOperation):Promise<PortalClinicalDocumentResult>{return this.call({operation:'clinicalDocument',scope,subjectIdentifier,participant,clinicalDocument})}
+  clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalDocumentOperation):Promise<PortalClinicalDocumentResult>
+  clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalSummaryOperation):Promise<PortalClinicalSummaryResult>
+  clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalDocumentOperation|PortalClinicalSummaryOperation):Promise<PortalClinicalDocumentResult|PortalClinicalSummaryResult>{return this.call({operation:'clinicalDocument',scope,subjectIdentifier,participant,clinicalDocument})}
   async patientDevices(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,patientDevice:PortalPatientDeviceCommand):Promise<PortalPatientDeviceResult>{
     const result=await this.call<PortalPatientDeviceResult>({operation:'patientDevices',scope,subjectIdentifier,participant,patientDevice})
     if(!result||typeof result!=='object')throw new TypeError('demo_patient_device_response_invalid')

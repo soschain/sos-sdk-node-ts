@@ -11,6 +11,7 @@ import {HealthcareConsentPurposes} from 'fhir-data-utils-ts'
 import {IndividualLogicalSections} from 'sos-data-utils-ts/individual-sections'
 import {ClaimConsent as C} from 'fhir-data-utils-ts'
 import {PortalCareVaultProvider} from '../dist/portal-care-vault.js'
+import {createAesGcmProfileSealer} from '../dist/profile-sealer.js'
 import {TransactionalMemoryVaultRepository} from '../dist/transactional-vault.js'
 import {buildDemoWorkspaceScope,demoWorkspaceStorageNamespace} from 'sos-data-utils-ts/demo-workspace-scope'
 import {createPortalDemoCareEntries} from 'sos-data-utils-ts/portal-demo-care-fixtures'
@@ -24,12 +25,12 @@ import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fi
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
 import {CommunicationClaim} from 'fhir-data-utils-ts'
 
-async function fixture(t,withCare=true){
+async function fixture(t,withCare=true,threadAccess){
   const store=new TransactionalMemoryVaultRepository(),bearer=randomBytes(32).toString('base64url')
   const scope=buildDemoWorkspaceScope({deployment:'test',network:'demo',portalFamily:examples.tenantId,tenantId:`demo-${examples.tenantId}`})
   const provider=new PortalCareVaultProvider({store,scopeKey:scope.key,subjectIdentifier:examples.didWeb,generationId:examples.resourceUuid,
     actorIdentifier:examples.didWeb,recipientActorIdentifier:examples.didWeb,expiresAt:Date.now()+60_000,
-    communicationsCollection:`${demoWorkspaceStorageNamespace(scope)}__demo-communications`,assertAccess:async()=>{}})
+    communicationsCollection:`${demoWorkspaceStorageNamespace(scope)}__demo-communications`,assertAccess:async()=>{},threadAccess})
   await provider.seed(createPortalDemoCareEntries({subjectReference:examples.didWeb,idPrefix:examples.resourceUuid,now:Date.now()}))
   const consents=new PortalConsentVaultProvider({store,scopeKey:scope.key,subjectIdentifier:examples.didWeb,generationId:examples.resourceUuid,expiresAt:Date.now()+60_000,assertAccess:async()=>{}})
   let factoryCalls=0
@@ -92,6 +93,19 @@ test('an authenticated peer reads and updates the same persisted care resource o
   assert.deepEqual(result.resources,await f.provider.search('Task'))
   const notices=await f.client.care(f.scope,examples.didWeb,f.participant,{kind:'notifications'})
   assert.equal(notices.notifications.length,1)
+})
+
+test('conflicting reuse of a sent encounter message preserves HTTP 409', async t => {
+  const party={author:examples.didWeb,recipient:examples.firstContactIdentifier,senderName:'Care service',canSend:true}
+  const sealer=createAesGcmProfileSealer(randomBytes(32))
+  const f=await fixture(t,true,{sealer:async()=>sealer,authorize:async()=>party})
+  const encounter=(await f.provider.search('Encounter'))[0].entry
+  await f.provider.save({...encounter,claims:{...encounter.claims,[E.Status]:S.InProgress,[E.ActualPeriodStart]:new Date().toISOString()}},'update')
+  const input={kind:'send-thread-message',encounterReference:encounter.reference,operationId:examples.resourceUuid,text:'Message for the care team.'}
+  const sent=await f.client.care(f.scope,examples.didWeb,f.participant,input)
+  assert.equal(sent.message.text,input.text)
+  await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{...input,text:'Different text.'}),
+    {message:'care_thread_message_conflict',status:409})
 })
 
 test('a permission request atomically records one Communication carrying its draft Consent Bundle and retries without duplication',async t=>{
