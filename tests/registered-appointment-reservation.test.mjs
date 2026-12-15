@@ -250,3 +250,26 @@ test('reads managed and imported appointments only within the organization calen
   } } }, response: { status: '200' } }])
   await assert.rejects(client.listOrganizationAppointments(start, end), /reservation_receipt_invalid/)
 })
+
+test('submits signed scheduling resource searches and batches inside the enrolled organization', async () => {
+  const { client, state } = await fixture()
+  const healthcarePath = path.replace('org.hl7.fhir.api/Appointment', 'org.hl7.fhir.r5/HealthcareService')
+  state.searches.set(`${healthcarePath}/_search`, [])
+  const search = { data: [{ resource: { resourceType: 'HealthcareService', id: 'search', meta: { claims: {} } } }] }
+  const result = await client.submitCalendarOperation('HealthcareService', '_search', search)
+  assert.equal(result.poll.status, 200)
+  assert.deepEqual(state.requests[0].message.body, search)
+  assert.equal(state.requests[0].path, `${healthcarePath}/_search`)
+
+  const schedulePath = path.replace('/Appointment', '/Schedule')
+  const schedule = { resourceType: 'Schedule', id: 'plasma-calendar' }
+  state.searches.set(`${schedulePath}/_batch`, [{ resource: schedule, response: { status: '201' } }])
+  const batch = { data: [{ request: { method: 'PUT' }, resource: schedule }] }
+  assert.equal((await client.submitCalendarOperation('Schedule', '_batch', batch)).poll.status, 200)
+  assert.equal(state.requests[2].path, `${schedulePath}/_batch`)
+  assert.deepEqual(state.requests[2].message.body, batch)
+
+  await assert.rejects(client.submitCalendarOperation('HealthcareService', '_batch', batch), /calendar_operation_invalid/)
+  await assert.rejects(client.submitCalendarOperation('Employee', '_search', search), /calendar_operation_invalid/)
+  assert.equal(state.requests.length, 4)
+})

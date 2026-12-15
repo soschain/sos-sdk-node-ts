@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send operational calendar searches and writes through the registered organization wallet on the applicable FHIR or catalogue route.
+
 - Read managed and imported appointments through a signed, bounded organization calendar search.
 
 - Carry the registered donor attendance timestamp in verified appointment readback.

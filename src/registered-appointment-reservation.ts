@@ -46,6 +46,21 @@ const decisionStatus = {
 } as const
 
 type SearchResource = 'Appointment' | 'Schedule' | 'Slot' | 'Service' | 'Place'
+const calendarRoutes = Object.freeze({
+  Appointment: 'org.hl7.fhir.api',
+  AppointmentResponse: 'org.hl7.fhir.api',
+  Communication: 'org.hl7.fhir.api',
+  Location: 'org.hl7.fhir.api',
+  Schedule: 'org.hl7.fhir.api',
+  Slot: 'org.hl7.fhir.api',
+  HealthcareService: 'org.hl7.fhir.r5',
+  Place: 'org.schema',
+  Service: 'org.schema',
+} as const)
+export type RegisteredCalendarResource = keyof typeof calendarRoutes
+export type RegisteredCalendarAction = '_search' | '_batch'
+const calendarReadOnly = new Set<RegisteredCalendarResource>(['HealthcareService', 'Location', 'Place', 'Service'])
+
 const errorPrefix = 'registered_appointment'
 const appointmentSubject = 'Appointment.subject'
 
@@ -235,17 +250,38 @@ export class RegisteredAppointmentReservationClient {
     return entries
   }
 
+  /** Submits operational calendar requests using the enrolled organization's registered transport. */
+  async submitCalendarOperation(
+    resourceType: RegisteredCalendarResource,
+    action: RegisteredCalendarAction,
+    body: unknown,
+    thid: string = randomUUID(),
+  ) {
+    if (!Object.hasOwn(calendarRoutes, resourceType) || (action !== '_search' && action !== '_batch')
+      || (action === '_batch' && calendarReadOnly.has(resourceType))) {
+      throw new TypeError('registered_appointment_calendar_operation_invalid')
+    }
+    return this.#submit(action, body, resourceType, thid)
+  }
+
   async #exchange(action: '_reserve' | '_respond' | '_search', body: unknown, resourceType: SearchResource = 'Appointment') {
+    return (await this.#submit(action, body, resourceType)).poll.body
+  }
+
+  async #submit(
+    action: RegisteredCalendarAction | '_reserve' | '_respond',
+    body: unknown,
+    resourceType: RegisteredCalendarResource,
+    thid: string = randomUUID(),
+  ) {
     const { actorDid, providerDid, clientId, route, pollOptions } = this.#options
     const path = buildTenantResourceActionPath({
-      ...route, section: 'organization', version: 'v1',
-      format: resourceType === 'Service' || resourceType === 'Place' ? 'org.schema' : 'org.hl7.fhir.api',
+      ...route, section: 'organization', version: 'v1', format: calendarRoutes[resourceType],
       resourceType, action,
     })
-    const response = await this.#transport.exchange(path, {
-      iss: actorDid, aud: providerDid, client_id: clientId, thid: randomUUID(), jti: randomUUID(), body,
+    return this.#transport.exchange(path, {
+      iss: actorDid, aud: providerDid, client_id: clientId, thid, jti: randomUUID(), body,
     }, providerDid, pollOptions)
-    return response.poll.body
   }
 }
 
