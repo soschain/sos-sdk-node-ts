@@ -1,4 +1,4 @@
-// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work. Donor confirmations are separate from booking and arrival, scoped to one reservation and visible only to authorized participants.
+// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work. Donor confirmations are separate from booking and arrival, scoped to one reservation and visible only to authorized participants. A response to an offered time persists separately, changes the held Appointment and notifies the issuing centre.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PortalCareVaultProvider} from '../dist/portal-care-vault.js'
@@ -277,4 +277,37 @@ test('a card controller confirms the current booking once without changing appoi
   await f.provider.save(moved,'update',{expectedRevision:booked.revision})
   assert.equal((await scheduler.appointmentsWithAttendance())[0].confirmation,undefined)
   await assert.rejects(f.provider.confirmAppointmentAttendance(current),/care_revision_conflict/u)
+})
+
+test('the card controller accepts or declines an offer once and the centre receives the canonical response',async()=>{
+  for(const [decision,status,participation] of [['accept','booked','accepted'],['decline','cancelled','declined']]){
+    const subjectIdentifier=`urn:uuid:${examples.resourceUuid}`
+    const f=fixture({subjectIdentifier,authorizeAppointmentOfferResponse:async()=>true,appointmentReminderOffsetsMinutes:[60]})
+    const organization=`Organization/${examples.demoOrganizationUuids.healthCare}`
+    const base=f.entries[0]
+    const pending={...base,claims:{...base.claims,[AppointmentClaim.Status]:AppointmentStatus.Pending,
+      [AppointmentClaim.Start]:new Date(f.current()+86_400_000).toISOString(),
+      [AppointmentClaim.End]:new Date(f.current()+86_400_000+1800_000).toISOString(),
+      [AppointmentClaim.Slot]:'Slot/donation-offer',
+      [AppointmentClaim.ParticipantActor]:`${organization},HealthcareService/plasma,${subjectIdentifier}`,
+    }}
+    const initial=await f.provider.save(pending,'create')
+    const request={appointmentReference:pending.reference,expectedRevision:initial.revision,decision}
+    const centre=new PortalCareVaultProvider({...f.context,authorizeAppointmentOfferResponse:undefined,
+      readPendingAppointmentOffer:async()=>true,threadInboxRecipient:organization})
+    assert.equal((await centre.appointmentsWithAttendance())[0].awaitingOfferResponse,true)
+    assert.equal((await centre.appointmentsWithAttendance())[0].canRespondToOffer,undefined)
+    await assert.rejects(centre.respondToAppointmentOffer(request),{status:403})
+    const [first,again]=await Promise.all([f.provider.respondToAppointmentOffer(request),f.provider.respondToAppointmentOffer(request)])
+    assert.deepEqual(first,again)
+    assert.equal(first.appointment.entry.claims[AppointmentClaim.Status],status)
+    assert.equal(first.appointment.entry.reference,pending.reference)
+    assert.equal(first.response.claims['AppointmentResponse.part-status'],participation)
+    assert.equal(first.response.claims['AppointmentResponse.actor'],`Patient/${examples.resourceUuid}`)
+    assert.equal((await centre.notifications()).filter(row=>row.threadRecipient===organization).length,1)
+    assert.equal((await f.store.query(f.provider.collectionNames.tasks,{})).length,decision==='accept'?1:0)
+    assert.equal((await f.provider.appointmentsWithAttendance())[0].confirmation,undefined)
+    assert.deepEqual((await centre.appointmentsWithAttendance())[0].offerResponse,first.response)
+    await assert.rejects(f.provider.respondToAppointmentOffer({...request,decision:decision==='accept'?'decline':'accept'}),/care_appointment_state_conflict/u)
+  }
 })

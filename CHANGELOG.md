@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry appointment offers through the authenticated peer and record the donor’s AppointmentResponse, reservation state, centre notice and reminder work in one transaction.
+
 - Record one donor AppointmentResponse when the owning host verifies the exact reservation. Notify the service organization and retain booking state and reminders.
 
 - Store revision-checked opening hours and exceptions for an exact catalog service and Place. Derive their canonical Schedule identity from the registered directory.

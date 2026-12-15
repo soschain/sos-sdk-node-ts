@@ -1,4 +1,4 @@
-// Flow contract: real loopback HTTP transports the same care operations between authorized BFF clients and the owning vault; an absent provider, bad service credential or another subject cannot grant access.
+// Flow contract: real loopback HTTP transports the same care operations between authorized BFF clients and the owning vault; an absent provider, bad service credential or another subject cannot grant access. Appointment offers convey only the service, location and slot identity to the authorized host.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
@@ -25,12 +25,12 @@ import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fi
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
 import {CommunicationClaim} from 'fhir-data-utils-ts'
 
-async function fixture(t,withCare=true,threadAccess){
+async function fixture(t,withCare=true,threadAccess,appointmentOffers){
   const store=new TransactionalMemoryVaultRepository(),bearer=randomBytes(32).toString('base64url')
   const scope=buildDemoWorkspaceScope({deployment:'test',network:'demo',portalFamily:examples.tenantId,tenantId:`demo-${examples.tenantId}`})
   const provider=new PortalCareVaultProvider({store,scopeKey:scope.key,subjectIdentifier:examples.didWeb,generationId:examples.resourceUuid,
     actorIdentifier:examples.didWeb,recipientActorIdentifier:examples.didWeb,expiresAt:Date.now()+60_000,
-    communicationsCollection:`${demoWorkspaceStorageNamespace(scope)}__demo-communications`,assertAccess:async()=>{},threadAccess})
+    communicationsCollection:`${demoWorkspaceStorageNamespace(scope)}__demo-communications`,assertAccess:async()=>{},threadAccess,appointmentOffers})
   await provider.seed(createPortalDemoCareEntries({subjectReference:examples.didWeb,idPrefix:examples.resourceUuid,now:Date.now()}))
   const consents=new PortalConsentVaultProvider({store,scopeKey:scope.key,subjectIdentifier:examples.didWeb,generationId:examples.resourceUuid,expiresAt:Date.now()+60_000,assertAccess:async()=>{}})
   let factoryCalls=0
@@ -219,4 +219,24 @@ test('permission audit exposes the verified requesting organization to the contr
  assert.equal(requests.length,1);assert.equal(requests[0].consentIdentifier,examples.resourceUuid)
  assert.equal(requests[0].organizationLabel,organization.titleEn);assert.equal(requests[0].organizationDid,organization.organizationDid)
  await assert.rejects(f.exchange.listPermissionRequests(f.scope,examples.didWeb,examples.didWeb+':other'),/forbidden/)
+})
+
+test('appointment offers cross the authenticated peer and reject browser-supplied authority and times',async t=>{
+  const serviceReference='HealthcareService/donation',locationReference='Location/centre'
+  const slot={reference:'Slot/plasma',start:'2030-01-02T13:00:00.000Z',end:'2030-01-02T14:00:00.000Z'}
+  const selection={serviceReference,locationReference}
+  const request={...selection,slotReference:slot.reference,operationId:'plasma-invitation'}
+  const calls=[]
+  const f=await fixture(t,true,undefined,{
+    slots:async input=>{calls.push(input);return [slot]},
+    propose:async input=>{calls.push(input);return {id:'offered-plasma',status:'pending'}},
+  })
+  assert.deepEqual(await f.client.care(f.scope,examples.didWeb,f.participant,{kind:'appointment-offer-slots',selection}),
+    {kind:'appointment-offer-slots',slots:[slot]})
+  assert.deepEqual(await f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',request}),
+    {kind:'appointment-offer',appointment:{id:'offered-plasma',status:'pending'}})
+  await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',request:{...request,start:slot.start}}),/care_appointment_offer_invalid/u)
+  await assert.rejects(f.client.care(f.scope,examples.firstContactIdentifier,f.participant,{kind:'propose-appointment-offer',request}),/care_subject_forbidden/u)
+  await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'appointment-offer-slots',selection:{...selection,locationReference:'Place/centre'}}),/care_appointment_offer_invalid/u)
+  assert.deepEqual(calls,[selection,request])
 })
