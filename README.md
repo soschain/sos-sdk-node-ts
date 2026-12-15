@@ -106,6 +106,12 @@ through organization search. To move it, send the same appointment identifier,
 the previously recorded Slot and the current revision. Gateway authorization
 and active capacity are evaluated again when the move is submitted.
 
+`listOfferCalendars` matches active Schedules to published Services and Places.
+`listOfferSlots` searches one calendar and verifies the returned slots are
+future, free and on that schedule. `listReservations` reads the managed
+Appointments for the selected registered recipient within the employee's
+organization.
+
 ## BFF-owned synthetic Demo exchange
 
 The candidate `sos-sdk-node-ts/portal-care-vault` subpath prepares shared

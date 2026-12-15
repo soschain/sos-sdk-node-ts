@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read published service calendars, future free slots and recipient appointments through the registered scheduling client.
+
 - Add a registered appointment client for signed and encrypted Gateway reservation and search, preserving the committed revision for rescheduling.
 
 - Record a typed offer or changed-time Communication for the donor in the same transaction as a verified centre’s reservation.

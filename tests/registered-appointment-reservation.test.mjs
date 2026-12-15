@@ -59,7 +59,7 @@ async function fixture() {
   } })
   await actor.provisionCommunicationKeys(actorContext, Buffer.alloc(32, 31).toString('base64url'))
   await peer.provisionCommunicationKeys(peerContext, Buffer.alloc(32, 32).toString('base64url'))
-  const state = { requests: [], fault: '', jobs: new Map() }
+  const state = { requests: [], fault: '', jobs: new Map(), searches: new Map() }
   const client = new sdk.RegisteredAppointmentReservationClient({
     baseUrl: safe.httpsBaseUrl, bearerToken: 'synthetic-verified-id-token', route,
     providerDid, actorDid, clientId: 'registered-scheduling-client',
@@ -91,7 +91,7 @@ async function fixture() {
       const row = { resource: appointment, response: { status: '200' },
         meta: { revision: state.fault === 'missing-revision' ? undefined : 2 } }
       const type = submitted.endsWith('/_reserve') && state.fault !== 'search-bundle' ? 'transaction-response' : 'searchset'
-      const body = { resourceType: 'Bundle', type, data: state.fault === 'no-matches' ? [] : [row] }
+      const body = { resourceType: 'Bundle', type, data: state.searches.get(submitted) ?? (state.fault === 'no-matches' ? [] : [row]) }
       const response = await peer.packForRecipientWithContext({
         iss: providerDid, aud: actorDid, thid: state.fault === 'thread' ? 'wrong-thread' : message.thid, body,
       }, actorDid, { context: peerContext })
@@ -132,4 +132,44 @@ test('distinguishes an empty search from a reservation response with the wrong B
   assert.equal(await client.readReservation(appointmentId), undefined)
   state.fault = 'search-bundle'
   await assert.rejects(client.reserve({ ...offer, replacement: { previousSlotReference: 'Slot/old', expectedRevision: 1 } }), /reservation_receipt_invalid/)
+})
+
+test('finds published service calendars, filters their available slots and reads only the selected donor reservations', async () => {
+  const { client, state } = await fixture()
+  const directoryPath = path.replace('/org.hl7.fhir.api/Appointment', '/org.schema')
+  const row = (resourceType, id, claims, revision) => ({
+    resource: { resourceType, id, meta: { claims } }, response: { status: '200' },
+    ...(revision ? { meta: { revision } } : {}),
+  })
+  state.searches.set(`${directoryPath}/Service/_search`, [row('Service', 'plasma', {
+    'org.schema.Service.identifier': ['plasma'], 'org.schema.Service.provider.identifier': [route.tenantId],
+    'org.schema.Service.availableChannel.serviceLocation.identifier': ['donation-room'], 'org.schema.Service.name': ['Plasma donation'],
+  })])
+  state.searches.set(`${directoryPath}/Place/_search`, [row('Place', 'donation-room', {
+    'org.schema.Place.identifier': ['donation-room'], 'org.schema.Place.name': ['Collection room'],
+    'org.schema.Place.owner.identifier': [providerDid],
+  })])
+  state.searches.set(path.replace('/Appointment', '/Schedule/_search'), [
+    row('Schedule', 'plasma-calendar', { 'Schedule.active': ['true'], 'Schedule.actor': [offer.serviceReference, locationReference] }),
+    row('Schedule', 'unpublished-calendar', { 'Schedule.active': ['true'], 'Schedule.actor': ['HealthcareService/private', locationReference] }),
+  ])
+  state.searches.set(path.replace('/Appointment', '/Slot/_search'), [
+    row('Slot', 'plasma-one', { 'Slot.schedule': ['Schedule/plasma-calendar'], 'Slot.status': ['free'],
+      'Slot.start': ['2099-01-03T10:00:00Z'], 'Slot.end': ['2099-01-03T11:00:00Z'] }),
+    row('Slot', 'plasma-busy', { 'Slot.schedule': ['Schedule/plasma-calendar'], 'Slot.status': ['busy'],
+      'Slot.start': ['2099-01-03T12:00:00Z'], 'Slot.end': ['2099-01-03T13:00:00Z'] }),
+  ])
+  const reservations = [
+    { ...appointment, meta: { claims: { ...appointment.meta.claims, 'Appointment.subject': [offer.recipient.locator] } } },
+    { ...appointment, meta: { claims: { ...appointment.meta.claims, 'Appointment.subject': ['Patient/another-donor'] } } },
+  ]
+  state.searches.set(`${path}/_search`, reservations.map(resource => ({ resource, response: { status: '200' }, meta: { revision: 2 } })))
+  assert.deepEqual(await client.listOfferCalendars(), [{
+    serviceReference: offer.serviceReference, locationReference, scheduleReference: offer.scheduleReference,
+    label: 'Plasma donation · Collection room',
+  }])
+  assert.deepEqual(await client.listOfferSlots(offer.scheduleReference), [{
+    reference: slotReference, scheduleReference: offer.scheduleReference, start: '2099-01-03T10:00:00Z', end: '2099-01-03T11:00:00Z',
+  }])
+  assert.deepEqual(await client.listReservations(offer.recipient.locator), [{ appointment: reservations[0], revision: 2 }])
 })

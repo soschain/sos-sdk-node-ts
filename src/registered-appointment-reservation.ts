@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { AppointmentClaim } from 'fhir-data-utils-ts/claims'
+import { AppointmentClaim, ScheduleClaim, SlotClaim } from 'fhir-data-utils-ts/claims'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
-import { normalizeSchedulingFlatClaimsResource } from 'sos-data-utils-ts/scheduling'
+import { normalizeSchedulingFlatClaimsResource, SlotStatuses } from 'sos-data-utils-ts/scheduling'
+import {
+  ClaimsDirectoryServiceSchemaorg as Service, ClaimsPlaceSchemaorg as Place, normalizeDirectoryFlatClaimsResource,
+} from 'sos-data-utils-ts/place-service-directory'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
 import {
   createVerifiedGatewaySecureAdapter,
@@ -33,7 +36,9 @@ type Options = Omit<Parameters<typeof createVerifiedGatewaySecureAdapter>[0], 'g
     pollOptions?: PollOptions
   }>
 
+type SearchResource = 'Appointment' | 'Schedule' | 'Slot' | 'Service' | 'Place'
 const errorPrefix = 'registered_appointment'
+const appointmentSubject = 'Appointment.subject'
 
 /** Fixed scheduling operations for a wallet the host has opened from registered employee custody. */
 export class RegisteredAppointmentReservationClient {
@@ -96,10 +101,93 @@ export class RegisteredAppointmentReservationClient {
     return readReceipt(response, appointmentId, 'searchset')
   }
 
-  async #exchange(action: '_reserve' | '_search', body: unknown) {
+  /** Lists calendars for published services at registered organization locations. */
+  async listOfferCalendars() {
+    const [serviceRows, placeRows, scheduleRows] = await Promise.all([
+      this.#search('Service'), this.#search('Place'), this.#search('Schedule', { [ScheduleClaim.Active]: 'true' }),
+    ])
+    const services = new Map(serviceRows.map(row => {
+      const resource = normalizeDirectoryFlatClaimsResource(row.resource)
+      if (resource.resourceType !== 'Service') throw invalidReceipt()
+      return [`HealthcareService/${resource.id}`, resource.meta.claims]
+    }))
+    const places = new Map(placeRows.map(row => {
+      const resource = normalizeDirectoryFlatClaimsResource(row.resource)
+      if (resource.resourceType !== 'Place') throw invalidReceipt()
+      return [`Location/${resource.id}`, resource.meta.claims]
+    }))
+
+    return scheduleRows.flatMap(row => {
+      const schedule = normalizeSchedulingFlatClaimsResource(row.resource)
+      if (schedule.resourceType !== 'Schedule') throw invalidReceipt()
+      const claims = schedule.meta.claims
+      const actors = claims[ScheduleClaim.Actor] ?? []
+      const locations = actors.filter(actor => actor.startsWith('Location/'))
+      const serviceActors = actors.filter(actor => actor.startsWith('HealthcareService/'))
+      const [locationReference] = locations
+      const [serviceReference] = serviceActors
+      const service = serviceReference && services.get(serviceReference)
+      const place = locationReference && places.get(locationReference)
+      if (claims[ScheduleClaim.Active]?.join() !== 'true' || locations.length !== 1 || serviceActors.length !== 1
+        || !service || !place || place[Place.ownerIdentifier]?.join() !== this.#options.providerDid
+        || !service[Service.placeIdentifier]?.includes(locationReference.slice('Location/'.length))) return []
+      const departmentId = service[Service.providerIdentifier]?.[0]
+      if (!departmentId || service[Service.providerIdentifier].length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/u.test(departmentId)) return []
+      const label = [service[Service.name]?.[0], place[Place.name]?.[0]].filter(Boolean).join(' · ')
+      return [{ serviceReference, locationReference, scheduleReference: `Schedule/${schedule.id}`, label,
+        ...(departmentId === this.#options.route.tenantId ? {} : { departmentReference: `Organization/${departmentId}` }),
+      }]
+    })
+  }
+
+  async listOfferSlots(scheduleReference: string) {
+    if (!/^Schedule\/[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/u.test(scheduleReference)) throw new TypeError('registered_appointment_schedule_invalid')
+    const rows = await this.#search('Slot', { [SlotClaim.Schedule]: scheduleReference, [SlotClaim.Status]: SlotStatuses.Free })
+    const now = Date.now()
+    return rows.flatMap(row => {
+      const slot = normalizeSchedulingFlatClaimsResource(row.resource)
+      if (slot.resourceType !== 'Slot') throw invalidReceipt()
+      const claims = slot.meta.claims
+      const start = claims[SlotClaim.Start]?.[0]
+      const end = claims[SlotClaim.End]?.[0]
+      const startMs = Date.parse(start)
+      const endMs = Date.parse(end)
+      if (claims[SlotClaim.Schedule]?.join() !== scheduleReference || claims[SlotClaim.Status]?.join() !== SlotStatuses.Free
+        || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs <= now || startMs >= endMs) return []
+      return [{ reference: `Slot/${slot.id}`, scheduleReference, start, end }]
+    }).sort((left, right) => Date.parse(left.start) - Date.parse(right.start))
+  }
+
+  async listReservations(subjectDid: string) {
+    if (!/^did:web:[^/?#\s\\]{1,1000}$/u.test(subjectDid)) throw new TypeError('registered_appointment_subject_invalid')
+    const rows = await this.#search('Appointment', { [appointmentSubject]: subjectDid })
+    return rows.flatMap(row => {
+      if (row.meta === undefined) return []
+      const appointment = normalizeSchedulingFlatClaimsResource(row.resource)
+      if (appointment.resourceType !== 'Appointment') throw invalidReceipt()
+      if (appointment.meta.claims[appointmentSubject]?.join() !== subjectDid) return []
+      return [readReservationEntry(row, appointment.id)]
+    })
+  }
+
+  async #search(resourceType: SearchResource, claims: Record<string, string> = {}) {
+    const value = await this.#exchange('_search', {
+      resourceType: 'Bundle', type: 'batch', data: [{ resource: { resourceType, id: 'search', meta: { claims } } }],
+    }, resourceType)
+    const bundle = readBundle(value, 'searchset')
+    const entries = gatewayResponseEntries(value)
+    if (entries.length !== bundle.data.length || entries.some(entry => String((entry.response as { status?: unknown })?.status) !== '200')) {
+      throw invalidReceipt()
+    }
+    return entries
+  }
+
+  async #exchange(action: '_reserve' | '_search', body: unknown, resourceType: SearchResource = 'Appointment') {
     const { actorDid, providerDid, clientId, route, pollOptions } = this.#options
     const path = buildTenantResourceActionPath({
-      ...route, section: 'organization', version: 'v1', format: 'org.hl7.fhir.api', resourceType: 'Appointment', action,
+      ...route, section: 'organization', version: 'v1',
+      format: resourceType === 'Service' || resourceType === 'Place' ? 'org.schema' : 'org.hl7.fhir.api',
+      resourceType, action,
     })
     const response = await this.#transport.exchange(path, {
       iss: actorDid, aud: providerDid, client_id: clientId, thid: randomUUID(), jti: randomUUID(), body,
@@ -113,12 +201,21 @@ function invalidReceipt() {
 }
 
 function readReceipt(value: unknown, appointmentId: string, type: 'searchset' | 'transaction-response') {
-  const bundle = (value as { body?: { resourceType?: string; type?: string; data?: unknown[] } })?.body
-  if (bundle?.resourceType !== 'Bundle' || bundle.type !== type || !Array.isArray(bundle.data)) throw invalidReceipt()
+  const bundle = readBundle(value, type)
   if (bundle.type === 'searchset' && bundle.data.length === 0) return undefined
 
   const [entry] = gatewayResponseEntries(value)
   if (bundle.data.length !== 1 || !entry || String((entry.response as { status?: unknown })?.status) !== '200') throw invalidReceipt()
+  return readReservationEntry(entry, appointmentId)
+}
+
+function readBundle(value: unknown, type: 'searchset' | 'transaction-response') {
+  const bundle = (value as { body?: { resourceType?: string; type?: string; data?: unknown[] } })?.body
+  if (bundle?.resourceType !== 'Bundle' || bundle.type !== type || !Array.isArray(bundle.data)) throw invalidReceipt()
+  return { type, data: bundle.data }
+}
+
+function readReservationEntry(entry: Record<string, unknown>, appointmentId: string) {
   const revision = (entry.meta as { revision?: unknown })?.revision
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw invalidReceipt()
   let appointment
