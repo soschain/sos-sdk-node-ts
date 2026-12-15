@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry the registered donor attendance timestamp in verified appointment readback.
+
 - Sign centre acceptance, arrival and completion for managed appointments and verify each receipt against the exact Slot, revision and resulting status.
 
 - Send registered centre cancellations with the current Slot and appointment revision and verify the resulting cancelled appointment.

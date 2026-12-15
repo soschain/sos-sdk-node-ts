@@ -243,13 +243,16 @@ function readBundle(value: unknown, type: 'searchset' | 'transaction-response') 
 }
 
 function readReservationEntry(entry: Record<string, unknown>, appointmentId: string) {
-  const revision = (entry.meta as { revision?: unknown })?.revision
-  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw invalidReceipt()
+  const { revision, attendanceConfirmedAt } = (entry.meta as { revision?: unknown; attendanceConfirmedAt?: unknown }) ?? {}
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1
+    || (attendanceConfirmedAt !== undefined && (typeof attendanceConfirmedAt !== 'string' || !Number.isFinite(Date.parse(attendanceConfirmedAt))))) {
+    throw invalidReceipt()
+  }
   let appointment
   try { appointment = normalizeSchedulingFlatClaimsResource(entry.resource) }
   catch { throw invalidReceipt() }
   if (appointment.resourceType !== 'Appointment' || appointment.id !== appointmentId
     || appointment.meta.claims[AppointmentClaim.Identifier]?.length !== 1
     || appointment.meta.claims[AppointmentClaim.Identifier][0] !== appointmentId) throw invalidReceipt()
-  return { appointment, revision }
+  return { appointment, revision, ...(attendanceConfirmedAt && { attendanceConfirmedAt }) }
 }

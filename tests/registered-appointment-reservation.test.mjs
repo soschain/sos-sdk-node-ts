@@ -1,4 +1,4 @@
-// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed. Centre decisions verify the exact next revision and resulting status for the signed action.
+// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed. Centre decisions verify the exact next revision and resulting status for the signed action. Managed readback retains verified attendance time without treating it as a new appointment decision.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -210,4 +210,16 @@ test('signs the centre acceptance and visit updates and rejects a different comm
   await assert.rejects(client.respondToReservation({ appointmentId, slotReference, expectedRevision: 2, response: 'declined' }),
     /registered_appointment_decision_invalid/)
   assert.equal(state.requests.length, submissions)
+})
+
+test('retains the centre attendance timestamp from the signed appointment readback', async () => {
+  const { client, state } = await fixture()
+  const attendanceConfirmedAt = '2099-01-02T10:00:00Z'
+  const row = { resource: { ...appointment, meta: { claims: {
+    ...appointment.meta.claims, 'Appointment.status': ['booked'], 'Appointment.subject': [offer.recipient.locator],
+  } } }, response: { status: '200' }, meta: { revision: 2, attendanceConfirmedAt } }
+  state.searches.set(`${path}/_search`, [row])
+  assert.deepEqual(await client.listReservations(offer.recipient.locator), [{ appointment: row.resource, revision: 2, attendanceConfirmedAt }])
+  state.searches.set(`${path}/_search`, [{ ...row, meta: { ...row.meta, attendanceConfirmedAt: 'not-a-timestamp' } }])
+  await assert.rejects(client.listReservations(offer.recipient.locator), /reservation_receipt_invalid/)
 })
