@@ -49,10 +49,11 @@ Health integrations keep their existing claims-first FHIR profile
 [`Slot`](https://hl7.org/fhir/R5/slot.html),
 [`Appointment`](https://hl7.org/fhir/R5/appointment.html) and
 [`AppointmentResponse`](https://hl7.org/fhir/R5/appointmentresponse.html)).
-The registered appointment client is the health adapter. A future
-sector-neutral contract belongs with the shared Antifraud data contracts.
-Reuse the operational rules behind that contract and project the existing
-health claims at the health boundary. Each booking has one authoritative
+The registered appointment client is the health adapter. The
+[Antifraud booking policies](https://github.com/antifraudservices/antifraud-data-utils-ts/blob/8261d0231c4c7f2dd773078667a42f7a69ef9668/src/booking-transitions.ts)
+define which provider and recipient actions can change a booking's state,
+and whether each action commits, releases or keeps capacity. The healthcare
+adapter maps those states to FHIR claims. Each booking has one authoritative
 record and follows its provider's current access policy.
 
 Outside health, Schema.org [`Reservation`](https://schema.org/Reservation)
@@ -60,4 +61,5 @@ can represent a reservation and [`ReserveAction`](https://schema.org/ReserveActi
 can describe the booking action when they fit the sector. Schema.org
 [`Schedule`](https://schema.org/Schedule) describes recurring events.
 Capacity, holds, revision checks and staff access remain application rules.
-The cross-sector runtime and a non-health booking acceptance test are pending.
+The sector-neutral calendar and reservation record contracts, non-health
+runtime adapter and non-health booking acceptance test are pending.
