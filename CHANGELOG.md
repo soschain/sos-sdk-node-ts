@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a registered appointment client for signed and encrypted Gateway reservation and search, preserving the committed revision for rescheduling.
+
 - Record a typed offer or changed-time Communication for the donor in the same transaction as a verified centre’s reservation.
 - Reuse the existing appointment for centre-proposed changes and bind each donor decision to the offer revision. Keep prior responses in the audit history.
 
