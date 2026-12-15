@@ -88,9 +88,14 @@ async function fixture() {
       }
       const submitted = state.jobs.get(message.thid)
       assert.equal(currentPath, `${submitted}-response`)
-      const row = { resource: appointment, response: { status: '200' },
-        meta: { revision: state.fault === 'missing-revision' ? undefined : 2 } }
-      const type = submitted.endsWith('/_reserve') && state.fault !== 'search-bundle' ? 'transaction-response' : 'searchset'
+      const cancellation = submitted.endsWith('/_respond')
+      const resource = cancellation ? { ...appointment, meta: { claims: { ...appointment.meta.claims,
+        'Appointment.status': ['cancelled'],
+      } } } : appointment
+      const row = { resource, response: { status: '200' },
+        meta: { revision: state.fault === 'missing-revision' ? undefined : cancellation ? 3 : 2 } }
+      const type = (cancellation || submitted.endsWith('/_reserve')) && state.fault !== 'search-bundle'
+        ? 'transaction-response' : 'searchset'
       const body = { resourceType: 'Bundle', type, data: state.searches.get(submitted) ?? (state.fault === 'no-matches' ? [] : [row]) }
       const response = await peer.packForRecipientWithContext({
         iss: providerDid, aud: actorDid, thid: state.fault === 'thread' ? 'wrong-thread' : message.thid, body,
@@ -172,4 +177,16 @@ test('finds published service calendars, filters their available slots and reads
     reference: slotReference, scheduleReference: offer.scheduleReference, start: '2099-01-03T10:00:00Z', end: '2099-01-03T11:00:00Z',
   }])
   assert.deepEqual(await client.listReservations(offer.recipient.locator), [{ appointment: reservations[0], revision: 2 }])
+})
+
+test('cancels the exact managed booking with the signed organization reply and verifies the stored revision', async () => {
+  const { client, state } = await fixture()
+  const cancelled = await client.cancelReservation({ appointmentId, slotReference, expectedRevision: 2 })
+  assert.equal(cancelled.revision, 3)
+  assert.deepEqual(cancelled.appointment.meta.claims['Appointment.status'], ['cancelled'])
+  assert.deepEqual(state.requests.map(item => item.path), [
+    `${path}/_respond`, `${path}/_respond-response`,
+  ])
+  assert.deepEqual(state.requests[0].message.body, { appointmentId, slotReference, expectedRevision: 2, response: 'cancelled' })
+  assert.match(state.requests[0].message.jti ?? '', /^[a-f0-9-]{36}$/u)
 })

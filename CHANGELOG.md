@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send registered centre cancellations with the current Slot and appointment revision and verify the resulting cancelled appointment.
+
 - Read published service calendars, future free slots and recipient appointments through the registered scheduling client.
 
 - Add a registered appointment client for signed and encrypted Gateway reservation and search, preserving the committed revision for rescheduling.

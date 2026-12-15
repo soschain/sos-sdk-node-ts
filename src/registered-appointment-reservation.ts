@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AppointmentClaim, ScheduleClaim, SlotClaim } from 'fhir-data-utils-ts/claims'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
-import { normalizeSchedulingFlatClaimsResource, SlotStatuses } from 'sos-data-utils-ts/scheduling'
+import { AppointmentStatuses, normalizeSchedulingFlatClaimsResource, SlotStatuses } from 'sos-data-utils-ts/scheduling'
 import {
   ClaimsDirectoryServiceSchemaorg as Service, ClaimsPlaceSchemaorg as Place, normalizeDirectoryFlatClaimsResource,
 } from 'sos-data-utils-ts/place-service-directory'
@@ -84,6 +84,19 @@ export class RegisteredAppointmentReservationClient {
     if (!receipt || receipt.appointment.meta.claims[AppointmentClaim.Slot]?.length !== 1
       || receipt.appointment.meta.claims[AppointmentClaim.Slot][0] !== slotReference
       || receipt.revision !== (replacement?.expectedRevision ?? 0) + 1) {
+      throw invalidReceipt()
+    }
+    return receipt
+  }
+
+  async cancelReservation(selection: Readonly<{ appointmentId: string; slotReference: string; expectedRevision: number }>) {
+    const { appointmentId, slotReference, expectedRevision } = selection
+    const receipt = readReceipt(await this.#exchange('_respond', {
+      appointmentId, slotReference, expectedRevision, response: AppointmentStatuses.Cancelled,
+    }), appointmentId, 'transaction-response')
+    if (!receipt || receipt.revision !== expectedRevision + 1
+      || receipt.appointment.meta.claims[AppointmentClaim.Slot]?.join() !== slotReference
+      || receipt.appointment.meta.claims[AppointmentClaim.Status]?.join() !== AppointmentStatuses.Cancelled) {
       throw invalidReceipt()
     }
     return receipt
@@ -182,7 +195,7 @@ export class RegisteredAppointmentReservationClient {
     return entries
   }
 
-  async #exchange(action: '_reserve' | '_search', body: unknown, resourceType: SearchResource = 'Appointment') {
+  async #exchange(action: '_reserve' | '_respond' | '_search', body: unknown, resourceType: SearchResource = 'Appointment') {
     const { actorDid, providerDid, clientId, route, pollOptions } = this.#options
     const path = buildTenantResourceActionPath({
       ...route, section: 'organization', version: 'v1',
