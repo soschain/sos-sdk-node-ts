@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse the existing appointment for centre-proposed changes and bind each donor decision to the offer revision. Keep prior responses in the audit history.
+
 - Carry appointment offers through the authenticated peer and record the donor’s AppointmentResponse, reservation state, centre notice and reminder work in one transaction.
 
 - Record one donor AppointmentResponse when the owning host verifies the exact reservation. Notify the service organization and retain booking state and reminders.

@@ -238,5 +238,12 @@ test('appointment offers cross the authenticated peer and reject browser-supplie
   await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',request:{...request,start:slot.start}}),/care_appointment_offer_invalid/u)
   await assert.rejects(f.client.care(f.scope,examples.firstContactIdentifier,f.participant,{kind:'propose-appointment-offer',request}),/care_subject_forbidden/u)
   await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'appointment-offer-slots',selection:{...selection,locationReference:'Place/centre'}}),/care_appointment_offer_invalid/u)
-  assert.deepEqual(calls,[selection,request])
+  const replacement={appointmentReference:'Appointment/offered-plasma',expectedRevision:2}
+  assert.deepEqual(await f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',
+    request:{...request,operationId:'centre-change',replacement}}),{kind:'appointment-offer',appointment:{id:'offered-plasma',status:'pending'}})
+  await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',
+    request:{...request,replacement:{...replacement,expectedRevision:'2'}}}),/care_appointment_offer_invalid/u)
+  await assert.rejects(f.client.care(f.scope,examples.didWeb,f.participant,{kind:'propose-appointment-offer',
+    request:{...request,replacement:{...replacement,actorIdentifier:examples.didWeb}}}),/care_appointment_offer_invalid/u)
+  assert.deepEqual(calls,[selection,request,{...request,operationId:'centre-change',replacement}])
 })

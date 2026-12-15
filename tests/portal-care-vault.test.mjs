@@ -311,3 +311,33 @@ test('the card controller accepts or declines an offer once and the centre recei
     await assert.rejects(f.provider.respondToAppointmentOffer({...request,decision:decision==='accept'?'decline':'accept'}),/care_appointment_state_conflict/u)
   }
 })
+
+
+test('a re-offer of an earlier slot requires a fresh response and retains decision history',async()=>{
+  const subjectIdentifier=`urn:uuid:${examples.resourceUuid}`
+  const f=fixture({subjectIdentifier,authorizeAppointmentOfferResponse:async()=>true})
+  const base=f.entries[0]
+  const appointment={...base,claims:{...base.claims,[AppointmentClaim.Status]:AppointmentStatus.Pending,
+    [AppointmentClaim.Start]:new Date(f.current()+86_400_000).toISOString(),
+    [AppointmentClaim.End]:new Date(f.current()+86_400_000+1800_000).toISOString(),
+    [AppointmentClaim.Slot]:'Slot/plasma-first',
+    [AppointmentClaim.ParticipantActor]:`Organization/${examples.demoOrganizationUuids.healthCare},HealthcareService/plasma,${subjectIdentifier}`,
+  }}
+  const first=await f.provider.save(appointment,'create')
+  const oldDecision={appointmentReference:appointment.reference,expectedRevision:first.revision,decision:'accept'}
+  const accepted=await f.provider.respondToAppointmentOffer(oldDecision)
+  const later=await f.provider.save({...appointment,claims:{...appointment.claims,[AppointmentClaim.Slot]:'Slot/plasma-second'}},'update',{expectedRevision:accepted.appointment.revision})
+  const reopened=await f.provider.save(appointment,'update',{expectedRevision:later.revision})
+  const [pending]=await f.provider.appointmentsWithAttendance()
+  assert.equal(pending.canRespondToOffer,true)
+  assert.equal(pending.offerResponse,undefined)
+  await assert.rejects(f.provider.respondToAppointmentOffer(oldDecision),/care_revision_conflict/u)
+  const decision={...oldDecision,expectedRevision:reopened.revision,decision:'decline'}
+  const declined=await f.provider.respondToAppointmentOffer(decision)
+  assert.equal(declined.appointment.entry.claims[AppointmentClaim.Status],AppointmentStatus.Cancelled)
+  assert.notEqual(declined.response.reference,accepted.response.reference)
+  assert.deepEqual(await f.provider.respondToAppointmentOffer(decision),declined)
+  assert.deepEqual((await f.provider.appointmentsWithAttendance())[0].offerResponse,declined.response)
+  const rows=await f.store.query(`${f.provider.collectionNames.resources}_appointment_offer_responses`,{})
+  assert.equal(rows.filter(row=>row.id===accepted.response.entryId).length,1)
+})

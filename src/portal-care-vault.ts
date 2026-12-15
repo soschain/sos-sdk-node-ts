@@ -69,11 +69,11 @@ type ThreadAccess=Readonly<{
 type SealedThreadMessage=Readonly<{id:string;threadKey:string;createdAt:string;expiresAt:number;sealed:string}>
 type OpenThreadMessage=Readonly<{communication:ReturnType<typeof createCommMsgExtendedDraft>['message'];senderName:string}>
 
-/** Explicit permission to send proposed times to a controlled card. */
-export const PortalAppointmentOfferPermissionSection='appointment-offers'
-
 export type PortalAppointmentOfferSelection=Readonly<{serviceReference:string;locationReference:string}>
-export type PortalAppointmentOfferRequest=PortalAppointmentOfferSelection & Readonly<{slotReference:string;operationId:string}>
+export type PortalAppointmentOfferReplacement=Readonly<{appointmentReference:string;expectedRevision:number}>
+export type PortalAppointmentOfferRequest=PortalAppointmentOfferSelection & Readonly<{
+  slotReference:string;operationId:string;replacement?:PortalAppointmentOfferReplacement
+}>
 export type PortalAppointmentOfferSlot=Readonly<{reference:string;start:string;end:string}>
 export type PortalAppointmentOffer=Readonly<{id:string;status:string}>
 type AppointmentOfferPort=Readonly<{
@@ -179,10 +179,10 @@ export class PortalCareVaultProvider {
         if(!reservation)return {appointment}
         const record=await transaction.get<StoredAppointmentConfirmation>(this.appointmentConfirmationsCollection,reservation.id)
         const offer=await transaction.get<StoredAppointmentOfferResponse>(this.appointmentOfferResponsesCollection,offerResponseId(reservation.id))
-        const offerResponse=offer&&this.owns(offer)?offer.entry:undefined
+        const offerResponse=appointment.entry.claims[AppointmentClaim.Status]!==AppointmentStatus.Pending&&offer&&this.owns(offer)?offer.entry:undefined
         const confirmation=record&&this.owns(record)?record.entry:undefined
         const canConfirm=!confirmation&&this.canConfirmAttendance(appointment)&&await this.options.authorizeAppointmentConfirmation?.(transaction,appointment.entry)===true
-        const pending=!offerResponse&&this.isPendingOffer(appointment)
+        const pending=this.isPendingOffer(appointment)
         const canRespondToOffer=pending&&await this.options.authorizeAppointmentOfferResponse?.(transaction,appointment.entry)===true
         const awaitingOfferResponse=pending&&(canRespondToOffer||await this.options.readPendingAppointmentOffer?.(transaction,appointment.entry)===true)
         return {appointment,...(confirmation?{confirmation}:{}),...(canConfirm?{canConfirm:true as const}:{}),
@@ -240,9 +240,10 @@ export class PortalCareVaultProvider {
       await this.options.assertResourceAccess?.(transaction,'write',appointment.entry)
       const reservation=attendanceReservation(appointment)
       if(!reservation)throw new Error('care_appointment_state_conflict')
-      const id=offerResponseId(reservation.id)
-      const existing=await transaction.get<StoredAppointmentOfferResponse>(this.appointmentOfferResponsesCollection,id)
-      if(existing&&this.owns(existing)){
+      const latestId=offerResponseId(reservation.id)
+      const existing=await transaction.get<StoredAppointmentOfferResponse>(this.appointmentOfferResponsesCollection,latestId)
+      // The same place and time can be proposed again on a later revision.
+      if(appointment.entry.claims[AppointmentClaim.Status]!==AppointmentStatus.Pending&&existing&&this.owns(existing)){
         if(existing.decision!==input.decision)throw new Error('care_appointment_state_conflict')
         if(existing.appointmentRevision!==input.expectedRevision&&appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
         return {appointment,response:existing.entry}
@@ -250,6 +251,7 @@ export class PortalCareVaultProvider {
       if(appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
       if(!this.isPendingOffer(appointment))throw new Error('care_appointment_state_conflict')
       if(!await authorizeResponse(transaction,appointment.entry))throw appointmentOfferForbidden()
+      const id=offerResponseRevisionId(latestId,appointment.revision)
       const accepted=input.decision==='accept'
       const entry=this.normalize({...appointment.entry,claims:{...appointment.entry.claims,
         [AppointmentClaim.Status]:accepted?AppointmentStatus.Booked:AppointmentStatus.Cancelled}})
@@ -266,7 +268,10 @@ export class PortalCareVaultProvider {
       const notice={...this.notice(record,id,accepted?'Appointment offer accepted':'Appointment offer declined',reservation.organization),
         threadRecipient:reservation.organization}
       await this.persistChange(transaction,record,notice)
-      await transaction.put(this.appointmentOfferResponsesCollection,saved)
+      if(existing?.entry.entryId===latestId&&this.owns(existing)){
+        await transaction.put(this.appointmentOfferResponsesCollection,{...existing,id:offerResponseRevisionId(latestId,existing.appointmentRevision)})
+      }
+      await transaction.put(this.appointmentOfferResponsesCollection,[saved,{...saved,id:latestId}])
       return {appointment:record,response:responseEntry}
     })
   }
@@ -803,13 +808,20 @@ export async function executePortalCareOperation(provider:PortalCareVaultProvide
 function validateAppointmentOfferSelection(input:unknown,propose:boolean){
   if(!input||typeof input!=='object'||Array.isArray(input))throw new TypeError('care_appointment_offer_invalid')
   const selection=input as Partial<PortalAppointmentOfferRequest>
-  const allowed=propose?['serviceReference','locationReference','slotReference','operationId']:['serviceReference','locationReference']
+  const allowed=propose?['serviceReference','locationReference','slotReference','operationId','replacement']:['serviceReference','locationReference']
   const validReference=(value:unknown,pattern:RegExp)=>typeof value==='string'&&pattern.test(value)
   if(Object.keys(selection).some(key=>!allowed.includes(key))
     ||!validReference(selection.serviceReference,/^HealthcareService\/[a-zA-Z0-9.-]{1,64}$/u)
     ||!validReference(selection.locationReference,/^Location\/[a-zA-Z0-9.-]{1,64}$/u)
     ||propose&&(!validReference(selection.slotReference,/^Slot\/[a-zA-Z0-9.-]{1,64}$/u)
       ||!validReference(selection.operationId,/^[a-zA-Z0-9._-]{1,96}$/u)))throw new TypeError('care_appointment_offer_invalid')
+  if(selection.replacement!==undefined){
+    const replacement=selection.replacement
+    if(!replacement||typeof replacement!=='object'||Array.isArray(replacement)
+      ||Object.keys(replacement).some(key=>!['appointmentReference','expectedRevision'].includes(key))
+      ||!validReference(replacement.appointmentReference,/^Appointment\/[a-zA-Z0-9._-]{1,128}$/u)
+      ||!Number.isSafeInteger(replacement.expectedRevision)||replacement.expectedRevision<1)throw new TypeError('care_appointment_offer_invalid')
+  }
 }
 
 function appointmentOfferForbidden(){return Object.assign(new Error('care_appointment_offer_forbidden'),{status:403})}
@@ -835,6 +847,7 @@ function attendanceReservation(appointment:PortalCareStoredResource){
   return {organization:organizations[0],id:hash([appointment.id,organizations[0],services[0],slot,start,end].join('\0'))}
 }
 function offerResponseId(reservationId:string){return hash(`appointment-offer-response\0${reservationId}`)}
+function offerResponseRevisionId(latestId:string,revision:number){return hash([latestId,revision].join('\0'))}
 function hash(value:string){return createHash('sha256').update(value).digest('hex')}
 function withoutClockClaim(entry:FlatClaimResourceEntry,key:string):FlatClaimResourceEntry{
   return {...entry,claims:Object.fromEntries(Object.entries(entry.claims).filter(([name])=>name!==key))}
