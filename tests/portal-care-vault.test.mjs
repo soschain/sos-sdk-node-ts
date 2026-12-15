@@ -73,6 +73,43 @@ test('rescheduling and cancellation close old engine jobs before they can notify
   assert.ok(jobs.every(job=>job.status==='cancelled'))
 })
 
+test('a configured appointment schedules each future reminder once and cancels superseded jobs', async () => {
+  const day = 86_400_000
+  const offsets = [43200, 10080, 1440, 60]
+  const f = fixture({expiresAt: Date.UTC(2030, 0, 1) + 60 * day, appointmentReminderOffsetsMinutes: offsets})
+  const firstStart = f.current() + 40 * day
+  const proposed = {...f.entries[0], claims: {...f.entries[0].claims,
+    [AppointmentClaim.Start]: new Date(firstStart).toISOString(),
+    [AppointmentClaim.End]: new Date(firstStart + 1800_000).toISOString(),
+    [AppointmentClaim.Status]: AppointmentStatus.Proposed,
+  }}
+  const readJobs = () => f.store.query(f.provider.collectionNames.tasks, {})
+  await f.provider.save(proposed, 'create')
+  assert.deepEqual(await readJobs(), [])
+  const booked = {...proposed, claims: {...proposed.claims, [AppointmentClaim.Status]: AppointmentStatus.Booked}}
+  const first = await f.provider.save(booked, 'update', {expectedRevision: 1})
+  assert.deepEqual(await f.provider.save(booked, 'update', {expectedRevision: 1}), first)
+  const initialJobs = await readJobs()
+  assert.deepEqual(initialJobs.map(job => job.scheduledFor).sort(), offsets.map(offset => new Date(firstStart - offset * 60_000).toISOString()))
+  assert.ok(initialJobs.every(job => job.status === 'scheduled' && job.metadata.focus === booked.reference))
+  f.advance(10 * day)
+  const delivery = await Promise.all([f.provider.dispatchDue(), f.provider.dispatchDue()])
+  assert.equal(delivery.reduce((total, count) => total + count, 0), 1)
+
+  const nextStart = firstStart + day
+  const replacement = {...booked, claims: {...booked.claims,
+    [AppointmentClaim.Start]: new Date(nextStart).toISOString(),
+    [AppointmentClaim.End]: new Date(nextStart + 1800_000).toISOString(),
+  }}
+  await f.provider.save(replacement, 'update', {expectedRevision: first.revision})
+  assert.deepEqual((await readJobs()).filter(job => job.status === 'scheduled').map(job => job.scheduledFor).sort(),
+    offsets.map(offset => new Date(nextStart - offset * 60_000).toISOString()))
+  await f.provider.save({...replacement, claims: {...replacement.claims, [AppointmentClaim.Status]: AppointmentStatus.Cancelled}}, 'update')
+  f.advance(7 * day)
+  assert.equal(await f.provider.dispatchDue(), 0)
+  assert.equal((await readJobs()).filter(job => job.status === 'scheduled').length, 0)
+})
+
 test('an Encounter update keeps Appointment and Encounter identities and references distinct',async()=>{
   const f=fixture();await f.provider.seed(f.entries)
   const appointment={...f.entries[0],claims:{...f.entries[0].claims,[AppointmentClaim.Status]:AppointmentStatus.Fulfilled}}

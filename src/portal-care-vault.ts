@@ -21,9 +21,13 @@ export type PortalEncounterMutation=Readonly<{
   relatedTask?:Readonly<{entry:FlatClaimResourceEntry;expectedRevision?:number}>
   status?:EncounterStatusR5;destination?:FlatClaimResourceEntry;sourceOutcome?:PortalEncounterSourceOutcome;destinationExpectedRevision?:number
 }>
+/** Existing appointment reminder windows used by the care and telephone workflows. */
+export const defaultAppointmentReminderOffsetsMinutes = Object.freeze([43200, 10080, 1440, 60])
+
 export type PortalCareStoredResource=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
   entry:FlatClaimResourceEntry;revision:number;remindAt:string|null
+  automaticReminderTimes?:readonly string[]
 }>
 export type PortalCareNotification=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
@@ -73,6 +77,7 @@ export type PortalCareOperationResult=
 export type PortalCareVaultOptions=Readonly<{
   store:TransactionalVaultRepository;scopeKey:string;subjectIdentifier:string;generationId:string
   actorIdentifier:string;recipientActorIdentifier:string;expiresAt:number;communicationsCollection:string
+  appointmentReminderOffsetsMinutes?:readonly number[]
   /** The BFF derives authority from its verified session, selected subject and professional capabilities. */
   assertAccess:(transaction:IVaultRepository,action:'read'|'write',resourceType?:PortalCareResourceType)=>Promise<void>
   /** Optional provider/section boundary within an already authorized subject. */
@@ -102,6 +107,8 @@ export class PortalCareVaultProvider {
     for(const value of [options.scopeKey,options.subjectIdentifier,options.generationId,options.actorIdentifier,options.recipientActorIdentifier,options.communicationsCollection])
       if(typeof value!=='string'||!value.trim())throw new TypeError('care_context_invalid')
     if(!Number.isFinite(options.expiresAt)||typeof options.assertAccess!=='function')throw new TypeError('care_context_invalid')
+    if(options.appointmentReminderOffsetsMinutes?.some(offset=>!Number.isSafeInteger(offset)||offset<=0||offset>525600))
+      throw new TypeError('care_appointment_reminder_offsets_invalid')
     this.options=options;this.now=options.now??Date.now
     const prefix=`portal_care_${hash(options.scopeKey)}`
     this.collectionNames=Object.freeze({resources:portalCareResourcesCollection(options.scopeKey),tasks:`${prefix}_tasks`,communications:options.communicationsCollection})
@@ -140,18 +147,21 @@ export class PortalCareVaultProvider {
     if(entry.resourceType==='ServiceRequest'||entry.resourceType==='Communication'||isEmergencyTriage(entry))throw new TypeError('care_emergency_write_requires_transaction')
     if(mode!=='create'&&mode!=='update')throw new TypeError('care_mutation_invalid')
     const remindAt=this.reminderDate(entry,options)
+    const automaticReminderTimes=this.appointmentReminderTimes(entry,options)
     return this.options.store.runTransaction(async transaction=>{
       await this.authorize(transaction,'write',entry.resourceType as PortalCareResourceType)
       await this.options.assertResourceAccess?.(transaction,'write',entry)
       const id=this.resourceId(entry),previous=await transaction.get<PortalCareStoredResource>(this.collectionNames.resources,id)
       if(previous&&this.owns(previous))await this.options.assertResourceAccess?.(transaction,'write',previous.entry)
       if(previous&&this.owns(previous)&&isEmergencyTriage(previous.entry))throw new TypeError('care_emergency_write_requires_transaction')
-      if(previous&&this.owns(previous)&&equal(previous.entry,entry)&&previous.remindAt===remindAt)return previous
+      if(previous&&this.owns(previous)&&equal(previous.entry,entry)&&previous.remindAt===remindAt
+        &&(previous.automaticReminderTimes??[]).join()===automaticReminderTimes.join())return previous
       if(mode==='create'&&previous)throw new Error('care_resource_conflict')
       if(mode==='update'&&(!previous||!this.owns(previous)))throw new Error('care_resource_not_found')
       if(options.expectedRevision!==undefined&&previous?.revision!==options.expectedRevision)throw new Error('care_revision_conflict')
       const jobs=await this.taskRepository(transaction)
-      const record=this.record(entry,(previous?.revision??0)+1,remindAt)
+      const record={...this.record(entry,(previous?.revision??0)+1,remindAt),
+        ...(automaticReminderTimes.length?{automaticReminderTimes}:{})}
       await this.replaceReminder(this.taskService(jobs),jobs,record)
       const notice=this.notice(record,`${record.id}-${record.revision}`,`${entry.resourceType} ${mode==='create'?'created':'updated'}`)
       await this.options.enqueueNotice?.(transaction,notice)
@@ -558,6 +568,14 @@ export class PortalCareVaultProvider {
     if(typeof value!=='string'||!Number.isFinite(Date.parse(value)))throw new TypeError('care_reminder_date_invalid')
     return new Date(value).toISOString()
   }
+  private appointmentReminderTimes(entry:FlatClaimResourceEntry,options:PortalCareSaveOptions):readonly string[]{
+    if(options.remindAt!==undefined||entry.resourceType!=='Appointment'||entry.claims[AppointmentClaim.Status]!=='booked')return []
+    const start=Date.parse(entry.claims[AppointmentClaim.Start]??'')
+    if(!Number.isFinite(start))return []
+    return [...new Set(this.options.appointmentReminderOffsetsMinutes??[])]
+      .map(offset=>start-offset*60_000).filter(time=>Number.isFinite(new Date(time).getTime()))
+      .map(time=>new Date(time).toISOString()).sort()
+  }
   private taskService(repository:TaskRepository){return new TaskService({repository,now:()=>new Date(this.now())})}
   private async taskRepository(transaction:IVaultRepository){
     const rows=await transaction.query<TaskRecord>(this.collectionNames.tasks,{where:[{attribute:'subjectId',equals:this.options.subjectIdentifier}]})
@@ -569,13 +587,15 @@ export class PortalCareVaultProvider {
       if(job.metadata.focus===record.entry.reference&&!['completed','cancelled'].includes(job.status))
         await engine.closeTask({taskId:job.id,status:'cancelled',reason:'care-resource-changed'})
     }
-    if(!record.remindAt)return
-    const id=hash(`${record.id}\0${record.revision}\0${record.remindAt}`)
+    const times=record.remindAt?[record.remindAt]:(record.automaticReminderTimes??[]).filter(time=>Date.parse(time)>this.now())
     const dueAt=record.entry.resourceType==='Task'?(record.entry.claims[TaskClaim.AutoCloseAt]||record.entry.claims[TaskClaim.WindowEnd]):record.entry.claims[AppointmentClaim.End]
-    await engine.createTask({id,subjectId:this.options.subjectIdentifier,title:`${record.entry.resourceType} reminder`,channels:['push'],status:'active',...(dueAt?{dueAt}:{}),metadata:{
-      focus:record.entry.reference,'scope-key':this.options.scopeKey,'generation-id':this.options.generationId,'resource-revision':String(record.revision),owner:this.options.recipientActorIdentifier,
-    }})
-    await engine.scheduleTask({taskId:id,scheduledFor:record.remindAt})
+    for(const time of times){
+      const id=hash(`${record.id}\0${record.revision}\0${time}`)
+      await engine.createTask({id,subjectId:this.options.subjectIdentifier,title:`${record.entry.resourceType} reminder`,channels:['push'],status:'active',...(dueAt?{dueAt}:{}),metadata:{
+        focus:record.entry.reference,'scope-key':this.options.scopeKey,'generation-id':this.options.generationId,'resource-revision':String(record.revision),owner:this.options.recipientActorIdentifier,
+      }})
+      await engine.scheduleTask({taskId:id,scheduledFor:time})
+    }
   }
   private notice(record:PortalCareStoredResource,id:string,text:string):PortalCareNotification{
     const {scopeKey,subjectIdentifier,generationId,expiresAt}=this.options,occurredAt=new Date(this.now()).toISOString()
