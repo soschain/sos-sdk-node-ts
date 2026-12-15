@@ -1,4 +1,4 @@
-// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work.
+// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work. Donor confirmations are separate from booking and arrival, scoped to one reservation and visible only to authorized participants.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PortalCareVaultProvider} from '../dist/portal-care-vault.js'
@@ -231,4 +231,47 @@ test('opened encounter text is exchanged by authorized parties, sealed, and idem
   const denied=new PortalCareVaultProvider({...f.context,threadAccess:{sealer,authorize:async()=>{throw new Error('care_thread_forbidden')}}})
   await assert.rejects(denied.readThreadMessages(open.reference),/care_thread_forbidden/)
   await assert.rejects(denied.sendThreadMessage(input),/care_thread_forbidden/)
+})
+
+test('a card controller confirms the current booking once without changing appointment or reminders', async () => {
+  const subjectIdentifier = `urn:uuid:${examples.resourceUuid}`
+  const f = fixture({subjectIdentifier,allowAppointmentConfirmation:true,appointmentReminderOffsetsMinutes:[60]})
+  const organizationReference = `Organization/${examples.demoOrganizationUuids.healthCare}`
+  const base = f.entries[0]
+  const appointment = {...base,claims:{...base.claims,
+    [AppointmentClaim.Start]:new Date(f.current()+86_400_000).toISOString(),
+    [AppointmentClaim.End]:new Date(f.current()+86_400_000+1800_000).toISOString(),
+    [AppointmentClaim.Slot]:'Slot/donation-one',
+    [AppointmentClaim.ParticipantActor]:`${organizationReference},HealthcareService/plasma,${subjectIdentifier}`,
+    [AppointmentClaim.Status]:AppointmentStatus.Proposed,
+  }}
+  const expectedRevision = (await f.provider.save(appointment,'create')).revision
+  const request = {appointmentReference:appointment.reference,expectedRevision}
+  await assert.rejects(f.provider.confirmAppointmentAttendance(request),/care_appointment_state_conflict/)
+  const booked = await f.provider.save({...appointment,claims:{...appointment.claims,[AppointmentClaim.Status]:AppointmentStatus.Booked}},'update',request)
+  const current = {...request,expectedRevision:booked.revision}
+  const scheduler = new PortalCareVaultProvider({...f.context,allowAppointmentConfirmation:false,threadInboxRecipient:organizationReference})
+  await assert.rejects(scheduler.confirmAppointmentAttendance(current),{status:403})
+  const before = await f.store.query(f.provider.collectionNames.tasks,{})
+  const confirmations = await Promise.all([f.provider.confirmAppointmentAttendance(current),f.provider.confirmAppointmentAttendance(current)])
+  assert.deepEqual(confirmations[0],confirmations[1])
+  assert.equal(confirmations[0].claims['AppointmentResponse.actor'],`Patient/${examples.resourceUuid}`)
+  assert.equal(confirmations[0].claims['AppointmentResponse.part-status'],'accepted')
+  const [present] = await scheduler.appointmentsWithAttendance()
+  assert.deepEqual(present,{appointment:booked,confirmation:confirmations[0]})
+  assert.deepEqual(await f.store.query(f.provider.collectionNames.tasks,{}),before)
+  assert.equal((await scheduler.notifications()).filter(notice=>notice.threadRecipient===organizationReference).length,1)
+  assert.equal((await f.provider.notifications()).filter(notice=>notice.threadRecipient===organizationReference).length,0)
+
+  const unrelated = new PortalCareVaultProvider({...f.context,allowAppointmentConfirmation:false,
+    threadInboxRecipient:`Organization/${examples.demoOrganizationUuids.animalCare}`,
+    assertResourceAccess:async()=>{throw Object.assign(new Error('foreign appointment'),{status:403})},
+  })
+  assert.deepEqual(await unrelated.appointmentsWithAttendance(),[])
+  assert.deepEqual(await unrelated.notifications(),[])
+
+  const moved = {...booked.entry,claims:{...booked.entry.claims,[AppointmentClaim.Slot]:'Slot/donation-two'}}
+  await f.provider.save(moved,'update',{expectedRevision:booked.revision})
+  assert.equal((await scheduler.appointmentsWithAttendance())[0].confirmation,undefined)
+  await assert.rejects(f.provider.confirmAppointmentAttendance(current),/care_revision_conflict/u)
 })

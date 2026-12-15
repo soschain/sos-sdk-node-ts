@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record one donor AppointmentResponse for the current booked slot and notify the exact service organization while retaining booking state and reminders.
+
 - Store revision-checked opening hours and exceptions for an exact catalog service and Place. Derive their canonical Schedule identity from the registered directory.
 
 - Schedule a configured set of reminders for booked care appointments through the existing transactional task engine. Close pending reminder jobs when the appointment changes or is cancelled.
