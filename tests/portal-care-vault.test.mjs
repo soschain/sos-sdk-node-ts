@@ -1,4 +1,4 @@
-// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work. Donor confirmations are separate from booking and arrival, scoped to one reservation and visible only to authorized participants. A response to an offered time persists separately, changes the held Appointment and notifies the issuing centre.
+// Flow contract: the existing task engine and transactional vault persist subject-scoped care resources, reminder jobs and Communications atomically; retries, reset, role denial and concurrent ticks cannot duplicate or leak work. Donor confirmations are separate from booking and arrival, scoped to one reservation and visible only to authorized participants. A response to an offered time persists separately, changes the held Appointment and notifies the issuing centre. Only an authorized issuing context marks a pending appointment notice as an offer or a changed time.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PortalCareVaultProvider} from '../dist/portal-care-vault.js'
@@ -312,6 +312,33 @@ test('the card controller accepts or declines an offer once and the centre recei
   }
 })
 
+
+test('marks only the issuing centre’s pending time in the donor inbox and deduplicates retries',async()=>{
+  const subjectIdentifier=`urn:uuid:${examples.resourceUuid}`
+  const f=fixture({subjectIdentifier})
+  const organization=`Organization/${examples.demoOrganizationUuids.healthCare}`
+  const issuer=new PortalCareVaultProvider({...f.context,appointmentOfferIssuer:organization})
+  const base=f.entries[0]
+  const pending={...base,claims:{...base.claims,[AppointmentClaim.Status]:AppointmentStatus.Pending,
+    [AppointmentClaim.Start]:new Date(f.current()+86_400_000).toISOString(),
+    [AppointmentClaim.End]:new Date(f.current()+86_400_000+1800_000).toISOString(),[AppointmentClaim.Slot]:'Slot/plasma-first',
+    [AppointmentClaim.ParticipantActor]:`${organization},HealthcareService/plasma,${subjectIdentifier}`,
+  }}
+  const ordinary={...pending,entryId:'ordinary-pending',reference:'Appointment/ordinary-pending',
+    claims:{...pending.claims,[AppointmentClaim.Identifier]:'ordinary-pending'}}
+  await f.provider.save(ordinary,'create')
+  await issuer.save(pending,'create')
+  await issuer.save(pending,'create')
+  const revised={...pending,claims:{...pending.claims,[AppointmentClaim.Slot]:'Slot/plasma-second',
+    [AppointmentClaim.Start]:new Date(f.current()+2*86_400_000).toISOString(),
+    [AppointmentClaim.End]:new Date(f.current()+2*86_400_000+1800_000).toISOString()}}
+  await issuer.save(revised,'update',{expectedRevision:1})
+  const notices=await f.provider.notifications()
+  assert.deepEqual(notices.filter(row=>row.resourceReference===pending.reference).map(row=>row.appointmentEvent).sort(),
+    ['offered','time-changed'])
+  assert.equal(notices.find(row=>row.resourceReference===ordinary.reference).appointmentEvent,undefined)
+  assert.equal((await f.store.query(f.provider.collectionNames.tasks,{})).length,0)
+})
 
 test('a re-offer of an earlier slot requires a fresh response and retains decision history',async()=>{
   const subjectIdentifier=`urn:uuid:${examples.resourceUuid}`

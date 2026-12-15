@@ -30,10 +30,11 @@ export type PortalCareStoredResource=Readonly<{
   entry:FlatClaimResourceEntry;revision:number;remindAt:string|null
   automaticReminderTimes?:readonly string[]
 }>
+export type PortalAppointmentNoticeEvent = 'offered' | 'time-changed'
 export type PortalCareNotification=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
   kind:'care';resourceReference:string;occurredAt:string;readAt?:string
-  threadRecipient?:string
+  threadRecipient?:string;appointmentEvent?:PortalAppointmentNoticeEvent
   communication:ReturnType<typeof createCommMsgExtendedDraft>['message']
 }>
 export type PortalAppointmentAttendance=Readonly<{
@@ -111,6 +112,8 @@ export type PortalCareVaultOptions=Readonly<{
   appointmentReminderOffsetsMinutes?:readonly number[]
   /** The owning host authorizes the scheduling actor and resolves canonical slot capacity. */
   appointmentOffers?:AppointmentOfferPort
+  /** Verified issuer for a server-side reservation transaction. */
+  appointmentOfferIssuer?:string
   authorizeAppointmentConfirmation?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
   authorizeAppointmentOfferResponse?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
   readPendingAppointmentOffer?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
@@ -328,8 +331,11 @@ export class PortalCareVaultProvider {
       if(options.expectedRevision!==undefined&&previous?.revision!==options.expectedRevision)throw new Error('care_revision_conflict')
       const record={...this.record(entry,(previous?.revision??0)+1,remindAt),
         ...(automaticReminderTimes.length?{automaticReminderTimes}:{})}
-      const notice=this.notice(record,`${record.id}-${record.revision}`,`${entry.resourceType} ${mode==='create'?'created':'updated'}`)
-      await this.persistChange(transaction,record,notice)
+      const appointmentEvent=this.appointmentNoticeEvent(record,previous)
+      const text=appointmentEvent==='offered'?'Appointment offered':appointmentEvent==='time-changed'?'New appointment time proposed'
+        :`${entry.resourceType} ${mode==='create'?'created':'updated'}`
+      const notice=this.notice(record,`${record.id}-${record.revision}`,text)
+      await this.persistChange(transaction,record,appointmentEvent?{...notice,appointmentEvent}:notice)
       return record
     })
   }
@@ -744,6 +750,15 @@ export class PortalCareVaultProvider {
     const own=rows.filter(row=>row.metadata['scope-key']===this.options.scopeKey&&row.metadata['generation-id']===this.options.generationId)
     return new BufferedVaultTaskRepository(own,transaction,this.collectionNames.tasks)
   }
+  private appointmentNoticeEvent(record:PortalCareStoredResource,previous?:PortalCareStoredResource):PortalAppointmentNoticeEvent|undefined{
+    const issuer=this.options.appointmentOfferIssuer
+    if(!issuer||record.entry.resourceType!=='Appointment'||!this.isPendingOffer(record))return
+    const reservation=attendanceReservation(record)
+    if(reservation?.organization!==issuer)return
+    if(!previous)return 'offered'
+    if(attendanceReservation(previous)?.id!==reservation.id)return 'time-changed'
+  }
+
   private async persistChange(transaction:IVaultRepository,record:PortalCareStoredResource,notice:PortalCareNotification){
     const jobs=await this.taskRepository(transaction)
     await this.replaceReminder(this.taskService(jobs),jobs,record)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Record a typed offer or changed-time Communication for the donor in the same transaction as a verified centre’s reservation.
 - Reuse the existing appointment for centre-proposed changes and bind each donor decision to the offer revision. Keep prior responses in the audit history.
 
 - Carry appointment offers through the authenticated peer and record the donor’s AppointmentResponse, reservation state, centre notice and reminder work in one transaction.
