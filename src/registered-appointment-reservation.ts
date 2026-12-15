@@ -102,7 +102,7 @@ export class RegisteredAppointmentReservationClient {
       ...route, section: 'organization', version: 'v1', format: 'org.hl7.fhir.api', resourceType: 'Appointment', action,
     })
     const response = await this.#transport.exchange(path, {
-      iss: actorDid, aud: providerDid, client_id: clientId, thid: randomUUID(), body,
+      iss: actorDid, aud: providerDid, client_id: clientId, thid: randomUUID(), jti: randomUUID(), body,
     }, providerDid, pollOptions)
     return response.poll.body
   }

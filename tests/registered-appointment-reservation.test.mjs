@@ -108,6 +108,9 @@ test('proposes an exact selected slot and reads its server-controlled revision u
   assert.deepEqual(state.requests.map(item => item.path), [
     `${path}/_reserve`, `${path}/_reserve-response`, `${path}/_search`, `${path}/_search-response`,
   ])
+  assert.match(state.requests[0].message.jti ?? '', /^[a-f0-9-]{36}$/u)
+  assert.match(state.requests[2].message.jti ?? '', /^[a-f0-9-]{36}$/u)
+  assert.notEqual(state.requests[0].message.jti, state.requests[2].message.jti)
   assert.equal(state.requests[0].message.body.slotReference, slotReference)
   assert.deepEqual(state.requests[0].message.body.recipient, offer.recipient)
   assert.deepEqual(state.requests[2].message.body.data[0].resource.meta.claims, { 'Appointment.identifier': appointmentId })
