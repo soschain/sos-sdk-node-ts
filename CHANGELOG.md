@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Record one donor AppointmentResponse for the current booked slot and notify the exact service organization while retaining booking state and reminders.
+- Record one donor AppointmentResponse when the owning host verifies the exact reservation. Notify the service organization and retain booking state and reminders.
 
 - Store revision-checked opening hours and exceptions for an exact catalog service and Place. Derive their canonical Schedule identity from the registered directory.
 

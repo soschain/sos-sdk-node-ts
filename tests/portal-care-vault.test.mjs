@@ -235,7 +235,7 @@ test('opened encounter text is exchanged by authorized parties, sealed, and idem
 
 test('a card controller confirms the current booking once without changing appointment or reminders', async () => {
   const subjectIdentifier = `urn:uuid:${examples.resourceUuid}`
-  const f = fixture({subjectIdentifier,allowAppointmentConfirmation:true,appointmentReminderOffsetsMinutes:[60]})
+  const f = fixture({subjectIdentifier,authorizeAppointmentConfirmation:async()=>true,appointmentReminderOffsetsMinutes:[60]})
   const organizationReference = `Organization/${examples.demoOrganizationUuids.healthCare}`
   const base = f.entries[0]
   const appointment = {...base,claims:{...base.claims,
@@ -250,8 +250,11 @@ test('a card controller confirms the current booking once without changing appoi
   await assert.rejects(f.provider.confirmAppointmentAttendance(request),/care_appointment_state_conflict/)
   const booked = await f.provider.save({...appointment,claims:{...appointment.claims,[AppointmentClaim.Status]:AppointmentStatus.Booked}},'update',request)
   const current = {...request,expectedRevision:booked.revision}
-  const scheduler = new PortalCareVaultProvider({...f.context,allowAppointmentConfirmation:false,threadInboxRecipient:organizationReference})
+  const scheduler = new PortalCareVaultProvider({...f.context,authorizeAppointmentConfirmation:undefined,threadInboxRecipient:organizationReference})
   await assert.rejects(scheduler.confirmAppointmentAttendance(current),{status:403})
+  const unverifiedReservation=new PortalCareVaultProvider({...f.context,authorizeAppointmentConfirmation:async()=>false})
+  await assert.rejects(unverifiedReservation.confirmAppointmentAttendance(current),{status:403})
+  assert.equal((await unverifiedReservation.appointmentsWithAttendance())[0].canConfirm,undefined)
   const before = await f.store.query(f.provider.collectionNames.tasks,{})
   const confirmations = await Promise.all([f.provider.confirmAppointmentAttendance(current),f.provider.confirmAppointmentAttendance(current)])
   assert.deepEqual(confirmations[0],confirmations[1])
@@ -263,7 +266,7 @@ test('a card controller confirms the current booking once without changing appoi
   assert.equal((await scheduler.notifications()).filter(notice=>notice.threadRecipient===organizationReference).length,1)
   assert.equal((await f.provider.notifications()).filter(notice=>notice.threadRecipient===organizationReference).length,0)
 
-  const unrelated = new PortalCareVaultProvider({...f.context,allowAppointmentConfirmation:false,
+  const unrelated = new PortalCareVaultProvider({...f.context,authorizeAppointmentConfirmation:undefined,
     threadInboxRecipient:`Organization/${examples.demoOrganizationUuids.animalCare}`,
     assertResourceAccess:async()=>{throw Object.assign(new Error('foreign appointment'),{status:403})},
   })

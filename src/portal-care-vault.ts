@@ -87,7 +87,7 @@ export type PortalCareVaultOptions=Readonly<{
   store:TransactionalVaultRepository;scopeKey:string;subjectIdentifier:string;generationId:string
   actorIdentifier:string;recipientActorIdentifier:string;expiresAt:number;communicationsCollection:string
   appointmentReminderOffsetsMinutes?:readonly number[]
-  allowAppointmentConfirmation?:boolean
+  authorizeAppointmentConfirmation?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
   /** The BFF derives authority from its verified session, selected subject and professional capabilities. */
   assertAccess:(transaction:IVaultRepository,action:'read'|'write',resourceType?:PortalCareResourceType)=>Promise<void>
   /** Optional provider/section boundary within an already authorized subject. */
@@ -141,7 +141,7 @@ export class PortalCareVaultProvider {
         if(!reservation)return {appointment}
         const record=await transaction.get<StoredAppointmentConfirmation>(this.appointmentConfirmationsCollection,reservation.id)
         if(record&&this.owns(record))return {appointment,confirmation:record.entry}
-        const canConfirm=this.options.allowAppointmentConfirmation===true&&this.canConfirmAttendance(appointment)
+        const canConfirm=this.canConfirmAttendance(appointment)&&await this.options.authorizeAppointmentConfirmation?.(transaction,appointment.entry)===true
         return {appointment,...(canConfirm?{canConfirm:true as const}:{})}
       }))
     })
@@ -149,7 +149,8 @@ export class PortalCareVaultProvider {
 
   /** A controller records the selected subject's response for the booked slot. */
   async confirmAppointmentAttendance(input:Readonly<{appointmentReference:string;expectedRevision:number}>):Promise<FlatClaimResourceEntry>{
-    if(this.options.allowAppointmentConfirmation!==true)throw Object.assign(new Error('care_appointment_confirmation_forbidden'),{status:403})
+    const authorizeConfirmation=this.options.authorizeAppointmentConfirmation
+    if(!authorizeConfirmation)throw appointmentConfirmationForbidden()
     if(!/^Appointment\/[a-zA-Z0-9._-]{1,128}$/u.test(input.appointmentReference)||!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1)
       throw new TypeError('care_appointment_confirmation_invalid')
     return this.options.store.runTransaction(async transaction=>{
@@ -160,6 +161,7 @@ export class PortalCareVaultProvider {
       await this.options.assertResourceAccess?.(transaction,'write',appointment.entry)
       const reservation=attendanceReservation(appointment)
       if(!reservation)throw new Error('care_appointment_state_conflict')
+      if(!await authorizeConfirmation(transaction,appointment.entry))throw appointmentConfirmationForbidden()
       const existing=await transaction.get<StoredAppointmentConfirmation>(this.appointmentConfirmationsCollection,reservation.id)
       if(existing&&this.owns(existing)&&(existing.appointmentRevision===input.expectedRevision||appointment.revision===input.expectedRevision))return existing.entry
       if(appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
@@ -705,6 +707,7 @@ class BufferedVaultTaskRepository implements TaskRepository {
   async delete(id:string){this.rows.delete(id);this.pending.add(id)}
   async flush(){for(const id of this.pending){const row=this.rows.get(id);if(row)await this.vault.put(this.collection,row);else await this.vault.delete(this.collection,id)}}
 }
+function appointmentConfirmationForbidden(){return Object.assign(new Error('care_appointment_confirmation_forbidden'),{status:403})}
 function attendanceReservation(appointment:PortalCareStoredResource){
   const claims=appointment.entry.claims,actors=claims[AppointmentClaim.ParticipantActor]?.split(',')??[]
   const organizations=actors.filter(actor=>/^Organization\/[a-zA-Z0-9.-]{1,64}$/u.test(actor))
