@@ -34,3 +34,30 @@ canonical descriptor and localized numeric-code fragments. This package
 hashes that exact descriptor, stores the resulting bytes durably and invokes
 the configured provider only on a miss. Complete activation or verification
 codes remain ICA state and are played by composing reusable digit assets.
+
+## Booking across sectors
+
+A booking workflow has a provider, service, Place, calendar, slot and
+reservation. Its common rules cover capacity, temporary holds, revision
+checks, acceptance, changes, cancellation and notification delivery. Staff
+permissions distinguish viewing from managing an organization's bookings.
+Keep the booking and slot update in the same authoritative transaction so
+concurrent requests cannot both claim the same capacity.
+
+Health integrations keep their existing claims-first FHIR profile
+([`Schedule`](https://hl7.org/fhir/R5/schedule.html),
+[`Slot`](https://hl7.org/fhir/R5/slot.html),
+[`Appointment`](https://hl7.org/fhir/R5/appointment.html) and
+[`AppointmentResponse`](https://hl7.org/fhir/R5/appointmentresponse.html)).
+The registered appointment client is the health adapter. A future
+sector-neutral contract belongs with the shared Antifraud data contracts.
+Reuse the operational rules behind that contract and project the existing
+health claims at the health boundary. Each booking has one authoritative
+record and follows its provider's current access policy.
+
+Outside health, Schema.org [`Reservation`](https://schema.org/Reservation)
+can represent a reservation and [`ReserveAction`](https://schema.org/ReserveAction)
+can describe the booking action when they fit the sector. Schema.org
+[`Schedule`](https://schema.org/Schedule) describes recurring events.
+Capacity, holds, revision checks and staff access remain application rules.
+The cross-sector runtime and a non-health booking acceptance test are pending.

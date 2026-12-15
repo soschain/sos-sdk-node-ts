@@ -197,7 +197,33 @@ export class RegisteredAppointmentReservationClient {
     })
   }
 
-  async #search(resourceType: SearchResource, claims: Record<string, string> = {}) {
+  /** Reads the routed organization's calendar for at most 31 UTC dates. */
+  async listOrganizationAppointments(startDate: string, endDate: string) {
+    const start = `${startDate}T00:00:00.000Z`
+    const end = `${endDate}T23:59:59.999Z`
+    const from = Date.parse(start)
+    const to = Date.parse(end)
+    if (![startDate, endDate].every(day => /^\d{4}-\d{2}-\d{2}$/u.test(day))
+      || !Number.isFinite(from) || !Number.isFinite(to)
+      || new Date(from).toISOString() !== start || new Date(to).toISOString() !== end
+      || from > to || to - from >= 31 * 86_400_000) {
+      throw new TypeError('registered_appointment_period_invalid')
+    }
+
+    const rows = await this.#search('Appointment', { [AppointmentClaim.Date]: [`ge${start}`, `le${end}`] })
+    return rows.map(row => {
+      let appointment
+      try { appointment = normalizeSchedulingFlatClaimsResource(row.resource) }
+      catch { throw invalidReceipt() }
+      if (appointment.resourceType !== 'Appointment') throw invalidReceipt()
+      const date = Date.parse(appointment.meta.claims[AppointmentClaim.Date]?.[0])
+      if (!Number.isFinite(date) || date < from || date > to) throw invalidReceipt()
+      return row.meta === undefined ? { appointment, revision: undefined } : readReservationEntry(row, appointment.id)
+    }).sort((a, b) => Date.parse(a.appointment.meta.claims[AppointmentClaim.Date][0])
+      - Date.parse(b.appointment.meta.claims[AppointmentClaim.Date][0]))
+  }
+
+  async #search(resourceType: SearchResource, claims: Record<string, string | readonly string[]> = {}) {
     const value = await this.#exchange('_search', {
       resourceType: 'Bundle', type: 'batch', data: [{ resource: { resourceType, id: 'search', meta: { claims } } }],
     }, resourceType)

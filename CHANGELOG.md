@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read managed and imported appointments through a signed, bounded organization calendar search.
+
 - Carry the registered donor attendance timestamp in verified appointment readback.
 
 - Sign centre acceptance, arrival and completion for managed appointments and verify each receipt against the exact Slot, revision and resulting status.

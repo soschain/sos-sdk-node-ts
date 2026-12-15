@@ -1,4 +1,4 @@
-// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed. Centre decisions verify the exact next revision and resulting status for the signed action. Managed readback retains verified attendance time without treating it as a new appointment decision.
+// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed. Centre decisions verify the exact next revision and resulting status for the signed action. Managed readback retains verified attendance time without treating it as a new appointment decision. The organization calendar uses a bounded date search without a subject index request.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -222,4 +222,31 @@ test('retains the centre attendance timestamp from the signed appointment readba
   assert.deepEqual(await client.listReservations(offer.recipient.locator), [{ appointment: row.resource, revision: 2, attendanceConfirmedAt }])
   state.searches.set(`${path}/_search`, [{ ...row, meta: { ...row.meta, attendanceConfirmedAt: 'not-a-timestamp' } }])
   await assert.rejects(client.listReservations(offer.recipient.locator), /reservation_receipt_invalid/)
+})
+
+
+test('reads managed and imported appointments only within the organization calendar date range', async () => {
+  const { client, state } = await fixture()
+  const start = '2027-01-01'
+  const end = '2027-01-07'
+  const imported = { ...appointment, id: safe.demoOrganizationUuids.healthCare }
+  state.searches.set(`${path}/_search`, [
+    { resource: appointment, response: { status: '200' }, meta: { revision: 2 } },
+    { resource: imported, response: { status: '200' } },
+  ])
+
+  const rows = await client.listOrganizationAppointments(start, end)
+  assert.deepEqual(rows.map(row => [row.appointment.id, row.revision]), [
+    [appointment.id, 2], [imported.id, undefined],
+  ])
+  assert.equal(state.requests[0].path, `${path}/_search`)
+  assert.deepEqual(state.requests[0].message.body.data[0].resource.meta.claims, {
+    'Appointment.date': [`ge${start}T00:00:00.000Z`, `le${end}T23:59:59.999Z`],
+  })
+  await assert.rejects(client.listOrganizationAppointments('2027-02-30', end), /appointment_period_invalid/)
+  await assert.rejects(client.listOrganizationAppointments(start, '2027-03-01'), /appointment_period_invalid/)
+  state.searches.set(`${path}/_search`, [{ resource: { ...imported, meta: { claims: {
+    ...imported.meta.claims, 'Appointment.date': ['2027-02-01T10:00:00Z'],
+  } } }, response: { status: '200' } }])
+  await assert.rejects(client.listOrganizationAppointments(start, end), /reservation_receipt_invalid/)
 })
