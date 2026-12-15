@@ -1,4 +1,4 @@
-// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed.
+// Flow contract: a registered scheduling wallet sends only fixed Appointment reservation and readback actions. The Gateway response must match the signed actor, thread, appointment and slot. The SDK preserves the stored revision and never treats an incomplete receipt as committed. Centre decisions verify the exact next revision and resulting status for the signed action.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -88,13 +88,16 @@ async function fixture() {
       }
       const submitted = state.jobs.get(message.thid)
       assert.equal(currentPath, `${submitted}-response`)
-      const cancellation = submitted.endsWith('/_respond')
-      const resource = cancellation ? { ...appointment, meta: { claims: { ...appointment.meta.claims,
-        'Appointment.status': ['cancelled'],
+      const decision = submitted.endsWith('/_respond')
+        ? state.requests.find(item => item.path === submitted && item.message.thid === message.thid).message.body
+        : undefined
+      const status = decision?.response === 'accepted' ? 'booked' : decision?.response
+      const resource = decision ? { ...appointment, meta: { claims: { ...appointment.meta.claims,
+        'Appointment.status': [state.fault === 'wrong-status' ? 'pending' : status],
       } } } : appointment
       const row = { resource, response: { status: '200' },
-        meta: { revision: state.fault === 'missing-revision' ? undefined : cancellation ? 3 : 2 } }
-      const type = (cancellation || submitted.endsWith('/_reserve')) && state.fault !== 'search-bundle'
+        meta: { revision: state.fault === 'missing-revision' ? undefined : decision ? decision.expectedRevision + 1 : 2 } }
+      const type = (decision || submitted.endsWith('/_reserve')) && state.fault !== 'search-bundle'
         ? 'transaction-response' : 'searchset'
       const body = { resourceType: 'Bundle', type, data: state.searches.get(submitted) ?? (state.fault === 'no-matches' ? [] : [row]) }
       const response = await peer.packForRecipientWithContext({
@@ -189,4 +192,22 @@ test('cancels the exact managed booking with the signed organization reply and v
   ])
   assert.deepEqual(state.requests[0].message.body, { appointmentId, slotReference, expectedRevision: 2, response: 'cancelled' })
   assert.match(state.requests[0].message.jti ?? '', /^[a-f0-9-]{36}$/u)
+})
+
+test('signs the centre acceptance and visit updates and rejects a different committed status', async () => {
+  const { client, state } = await fixture()
+  for (const [response, status, expectedRevision] of [['accepted', 'booked', 1], ['arrived', 'arrived', 2], ['fulfilled', 'fulfilled', 3]]) {
+    const request = { appointmentId, slotReference, expectedRevision, response }
+    const receipt = await client.respondToReservation(request)
+    assert.equal(receipt.revision, expectedRevision + 1)
+    assert.deepEqual(receipt.appointment.meta.claims['Appointment.status'], [status])
+    assert.deepEqual(state.requests.at(-2).message.body, request)
+  }
+  state.fault = 'wrong-status'
+  await assert.rejects(client.respondToReservation({ appointmentId, slotReference, expectedRevision: 2, response: 'arrived' }),
+    /reservation_receipt_invalid/)
+  const submissions = state.requests.length
+  await assert.rejects(client.respondToReservation({ appointmentId, slotReference, expectedRevision: 2, response: 'declined' }),
+    /registered_appointment_decision_invalid/)
+  assert.equal(state.requests.length, submissions)
 })

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AppointmentClaim, ScheduleClaim, SlotClaim } from 'fhir-data-utils-ts/claims'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
-import { AppointmentStatuses, normalizeSchedulingFlatClaimsResource, SlotStatuses } from 'sos-data-utils-ts/scheduling'
+import { AppointmentResponseStatuses, AppointmentStatuses, normalizeSchedulingFlatClaimsResource, SlotStatuses } from 'sos-data-utils-ts/scheduling'
 import {
   ClaimsDirectoryServiceSchemaorg as Service, ClaimsPlaceSchemaorg as Place, normalizeDirectoryFlatClaimsResource,
 } from 'sos-data-utils-ts/place-service-directory'
@@ -35,6 +35,15 @@ type Options = Omit<Parameters<typeof createVerifiedGatewaySecureAdapter>[0], 'g
     fetchImpl?: typeof fetch
     pollOptions?: PollOptions
   }>
+
+type ReservationRevision = Readonly<{ appointmentId: string; slotReference: string; expectedRevision: number }>
+
+const decisionStatus = {
+  [AppointmentResponseStatuses.Accepted]: AppointmentStatuses.Booked,
+  [AppointmentStatuses.Cancelled]: AppointmentStatuses.Cancelled,
+  [AppointmentStatuses.Arrived]: AppointmentStatuses.Arrived,
+  [AppointmentStatuses.Fulfilled]: AppointmentStatuses.Fulfilled,
+} as const
 
 type SearchResource = 'Appointment' | 'Schedule' | 'Slot' | 'Service' | 'Place'
 const errorPrefix = 'registered_appointment'
@@ -89,14 +98,19 @@ export class RegisteredAppointmentReservationClient {
     return receipt
   }
 
-  async cancelReservation(selection: Readonly<{ appointmentId: string; slotReference: string; expectedRevision: number }>) {
-    const { appointmentId, slotReference, expectedRevision } = selection
+  async cancelReservation(selection: ReservationRevision) {
+    return this.respondToReservation({ ...selection, response: AppointmentStatuses.Cancelled })
+  }
+
+  async respondToReservation(selection: ReservationRevision & Readonly<{ response: keyof typeof decisionStatus }>) {
+    const { appointmentId, slotReference, expectedRevision, response } = selection
+    if (!Object.hasOwn(decisionStatus, response)) throw new TypeError('registered_appointment_decision_invalid')
     const receipt = readReceipt(await this.#exchange('_respond', {
-      appointmentId, slotReference, expectedRevision, response: AppointmentStatuses.Cancelled,
+      appointmentId, slotReference, expectedRevision, response,
     }), appointmentId, 'transaction-response')
     if (!receipt || receipt.revision !== expectedRevision + 1
       || receipt.appointment.meta.claims[AppointmentClaim.Slot]?.join() !== slotReference
-      || receipt.appointment.meta.claims[AppointmentClaim.Status]?.join() !== AppointmentStatuses.Cancelled) {
+      || receipt.appointment.meta.claims[AppointmentClaim.Status]?.join() !== decisionStatus[response]) {
       throw invalidReceipt()
     }
     return receipt
