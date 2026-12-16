@@ -54,12 +54,13 @@ export class RegisteredGatewayTransport{
   submitError:(status:number,body:unknown)=>Error
  }>){ }
  private failure(reason:string):Error{return new Error(`${this.options.errorPrefix}_${reason}`)}
- async post(path:string,payload:Row,bearerToken=this.options.bearerToken){
+ async post(path:string,payload:Row,bearerToken=this.options.bearerToken,plaintextMediaType:
+  'application/json'|'application/fhir+json'|'application/didcomm-plain+json'='application/json'){
   if(!path.startsWith('/')||path.startsWith('//')||path.includes('://'))throw this.failure('route_invalid')
   const secure=this.options.secureTransportAdapter
   const packed=secure?await secure.pack(payload):undefined
   if(secure&&(typeof packed!=='string'||!packed.trim()))throw this.failure('encrypted_request_required')
-  const mediaType=secure?'application/x-www-form-urlencoded':'application/json'
+  const mediaType=secure?'application/x-www-form-urlencoded':plaintextMediaType
   const response=await(this.options.fetchImpl??fetch)(`${this.options.baseUrl}${path}`,{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.floor(this.options.requestTimeoutMs??15000))),
    headers:{Authorization:`Bearer ${bearerToken}`,'Content-Type':mediaType,Accept:mediaType,...(this.options.appInfo?buildGatewayApplicationHeaders(this.options.appInfo):{})},

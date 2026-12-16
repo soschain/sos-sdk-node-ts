@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a provider-bound `Patient/$match` transport for native FHIR, DIDComm plaintext, and registered encrypted messages.
+
 - Reopen printed human cards from a signed registered index when the printed
   DID uses a different namespace. Verify the index provider and canonical
   individual identifier before assigning the card to the session.
