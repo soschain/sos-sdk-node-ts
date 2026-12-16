@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb,normalizeActorContact,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import type {RegisteredEmployeeDraftRequester} from 'sos-data-utils-ts/registered-employee-draft-requester-contract'
@@ -15,7 +15,10 @@ import type {TransactionalVaultRepository} from './transactional-vault.js'
 import {employeeActivationGrantMatchesContact} from './employee-activation-grant.js'
 import {openServerProfileCustodyKeys} from './server-profile-custody-keys.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
-import {createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
+import {createVerifiedGatewaySecureAdapter,gatewayResponseEntries,RegisteredGatewayTransport} from './registered-gateway-transport.js'
+import {buildTenantResourceActionPath} from 'sos-sdk-core-ts/gateway-routing'
+import {CommunicationRequestClaim,DocumentReferenceClaim} from 'fhir-data-utils-ts/claims'
+import {assertPublicNotificationDatasetName,PublicAlertOperationalClaim} from 'sos-data-utils-ts/public-notifications'
 import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
 import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
@@ -79,13 +82,13 @@ type RegisteredEmployeeGatewayOptions=RegisteredEmployeeDraftRequesterOptions&Re
  fetchImpl?:typeof fetch
 }>
 
-async function openRegisteredEmployeeGateway(
+async function openRegisteredEmployeeTransport(
  options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
  target?: Readonly<{providerDid:string;routeContext:RouteContext;baseUrl?:string}>,
+ errorPrefix='registered_research_study',
 ){
  const {idToken,...profileInput}=input
  const {identity,custody,walletKeyDerivationId,seed,publicJwks,check,clinicalCreatorBinding}=await resolveCustody(options,profileInput)
- const {actorDid,clientId,recordedRole}=identity
  const {providerDid,routeContext}=target??identity
  const gatewayBaseUrl=target?.baseUrl??options.gatewayBaseUrl
  const gateway=options.resolveGateway(providerDid,routeContext,gatewayBaseUrl)
@@ -93,9 +96,19 @@ async function openRegisteredEmployeeGateway(
   registeredPublicJwks:publicJwks,resolveRecipientJwk:gateway.resolveRecipientJwk})
  const secureTransportAdapter=createVerifiedGatewaySecureAdapter({gatewayDid:providerDid,
   pack:message=>wallet.packForRecipientWithContext(message,providerDid,{context}),decrypt:packed=>wallet.unpackWithContext(packed,{context}),
-  resolveGatewaySigningJwk:gateway.resolveGatewaySigningJwk,errorPrefix:'registered_research_study'})
+  resolveGatewaySigningJwk:gateway.resolveGatewaySigningJwk,errorPrefix})
+ return {identity,custody,check,clinicalCreatorBinding,providerDid,routeContext,gatewayBaseUrl,gateway,secureTransportAdapter}
+}
+
+async function openRegisteredEmployeeGateway(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+ target?: Readonly<{providerDid:string;routeContext:RouteContext;baseUrl?:string}>,
+){
+ const {identity,custody,check,clinicalCreatorBinding,providerDid,routeContext,gatewayBaseUrl,gateway,secureTransportAdapter}
+  =await openRegisteredEmployeeTransport(options,input,target)
+ const {actorDid,clientId,recordedRole}=identity
  const client=new RegisteredResearchStudyClient({baseUrl:gatewayBaseUrl,ctx:routeContext,actorDid,providerDid,clientId,
-  role:recordedRole,bearerToken:idToken,secureTransportAdapter,smartTokenVerification:gateway.smartTokenVerification,appInfo:gateway.appInfo,
+  role:recordedRole,bearerToken:input.idToken,secureTransportAdapter,smartTokenVerification:gateway.smartTokenVerification,appInfo:gateway.appInfo,
   signClientAssertion:custody.signClientAssertion,signIdentityPresentationJws:custody.signIdentityPresentationJws,now:options.now,fetchImpl:options.fetchImpl})
  return {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check,gatewayBaseUrl}
 }
@@ -103,19 +116,79 @@ async function openRegisteredEmployeeGateway(
 /** Reuses the admitted employee's exact PIN-bound custody and rechecks it before returning a study grant. */
 export async function openRegisteredEmployeeResearchStudy(options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>){
  const {client,actorDid,routeContext,recordedRole,clientId,clinicalCreatorBinding,check}=await openRegisteredEmployeeGateway(options,input)
- const recipient=()=>{
-  try{
-   const binding=own(clinicalCreatorBinding)
-   if(binding.kind!=='professional'||binding.role!==recordedRole||!Array.isArray(binding.actorDids)||!binding.actorDids.includes(actorDid)
-    ||!Array.isArray(binding.dcrClientIds)||!binding.dcrClientIds.includes(clientId))throw denied()
-   return buildPractitionerRoleReferenceFromAssignmentIdentifier(text(binding.authorIdentifier))
-  }catch{throw denied()}
- }
+ const recipient=()=>boundPractitionerRole(clinicalCreatorBinding,{actorDid,clientId,recordedRole})
  return Object.freeze({profile:Object.freeze({actorDid,routeContext}),
   invitationRecipient:recipient,
   readStudyInvitationCommunications:()=>check(()=>client.readStudyInvitationCommunications(recipient())),
   readInvitedResearchStudies:()=>check(()=>client.readInvitedResearchStudies(recipient())),
   requestStudyAccess:(studyId:string)=>check(()=>client.requestStudyAccess(studyId)),
+ })
+}
+
+function boundPractitionerRole(value: unknown, identity: Pick<RegisteredEmployeeDraftRequester,'actorDid'|'clientId'|'recordedRole'>) {
+ try {
+  const binding=own(value)
+  if(binding.kind!=='professional'||binding.role!==identity.recordedRole
+   ||!Array.isArray(binding.actorDids)||!binding.actorDids.includes(identity.actorDid)
+   ||!Array.isArray(binding.dcrClientIds)||!binding.dcrClientIds.includes(identity.clientId))throw denied()
+  return buildPractitionerRoleReferenceFromAssignmentIdentifier(text(binding.authorIdentifier))
+ } catch { throw denied() }
+}
+
+export class RegisteredPublicNotificationGatewayError extends Error {
+ constructor(readonly status: number) { super(`registered_public_notification_gateway_failed:${status}`) }
+}
+
+type PublicNotificationEntry=Readonly<{id:string;claims:Readonly<Record<string,string>>}>
+
+/** Opens only the home-organization writes used by a governed public publisher. The caller checks the current publishing grant. */
+export async function openRegisteredEmployeePublicNotifications(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+) {
+ const errorPrefix='registered_public_notification'
+ const {identity,check,clinicalCreatorBinding,providerDid,routeContext,gatewayBaseUrl,gateway,secureTransportAdapter}
+  =await openRegisteredEmployeeTransport(options,input,undefined,errorPrefix)
+ const practitionerRoleReference=boundPractitionerRole(clinicalCreatorBinding,identity)
+ const {actorDid,clientId}=identity
+ const transport=new RegisteredGatewayTransport({
+  baseUrl:new URL(gatewayBaseUrl).origin,bearerToken:input.idToken,fetchImpl:options.fetchImpl,appInfo:gateway.appInfo,secureTransportAdapter,
+  errorPrefix,submitError:status=>new RegisteredPublicNotificationGatewayError(status),
+ })
+
+ async function write(resourceType:'DocumentReference'|'CommunicationRequest',entry:PublicNotificationEntry) {
+  const {id,claims}=entry
+  if(!/^[A-Za-z0-9.-]{1,64}$/u.test(id))throw denied()
+  const path=buildTenantResourceActionPath({...routeContext,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType,action:'_batch'})
+  const thid=randomUUID()
+  return check(async()=>{
+   const result=await transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body:{
+    resourceType:'Bundle',type:'batch',data:[{type:`${resourceType}-v5.0.0`,id,
+     resource:{resourceType,id,meta:{claims}},request:{method:'POST',url:`${resourceType}/${id}`}}],
+   }},providerDid)
+   const entries=gatewayResponseEntries(result.poll.body)
+   const entry=entries[0]
+   const resource=entry?.resource as Record<string,unknown>|undefined
+   const response=entry?.response as Record<string,unknown>|undefined
+   if(entries.length!==1||resource?.id!==id||resource?.resourceType!==resourceType||![200,201].includes(Number(response?.status))){
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return result
+  })
+ }
+ return Object.freeze({
+  profile:Object.freeze({providerDid,routeContext}),practitionerRoleReference,
+  async writeDocument(entry:PublicNotificationEntry) {
+   if(entry.claims[DocumentReferenceClaim.Author]!==practitionerRoleReference)throw denied()
+   return write('DocumentReference',entry)
+  },
+  async writeNotification(entry:PublicNotificationEntry) {
+   const dataset=assertPublicNotificationDatasetName(entry.claims[PublicAlertOperationalClaim.DatasetName]??'')
+   const {jurisdiction,sector,tenantId}=routeContext
+   const prefix=`${jurisdiction.toLowerCase()}_${sector}${sector==='public-health'?'_':'_public_'}`
+   if(!dataset.startsWith(prefix)||entry.claims[CommunicationRequestClaim.Requester]!==practitionerRoleReference
+    ||entry.claims[CommunicationRequestClaim.InformationProvider]!==`Organization/${tenantId}`)throw denied()
+   return write('CommunicationRequest',entry)
+  },
  })
 }
 

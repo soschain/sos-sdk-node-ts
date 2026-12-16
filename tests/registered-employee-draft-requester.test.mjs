@@ -1,4 +1,4 @@
-// Flow contract: one draft-requester identity comes only from exact completed DCR consumption plus current PIN-sealed registered custody; phone/email, provider/route/role/installation, revision, lock and asynchronous races stay bound, expired invitations do not expire completed enrollment and no seed/token or active permission is returned.
+// Flow contract: one draft-requester identity comes only from exact completed DCR consumption plus current PIN-sealed registered custody; phone/email, provider/route/role/installation, revision, lock and asynchronous races stay bound, expired invitations do not expire completed enrollment and no seed/token or active permission is returned. The publishing adapter binds each encrypted create to that same employee, organization and PractitionerRole.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createHash} from 'node:crypto'
@@ -79,6 +79,50 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
  await assert.rejects(patientAccess.requestAccess('associate'),api.RegisteredEmployeeDraftRequesterDeniedError)
  assert.equal(fetches,0)
 })
+test('binds public notification writes to the registered employee and refuses a changed PIN session', async () => {
+ const s = await setup()
+ const practitionerRole = `PractitionerRole/${safe.resourceUuid}`
+ await s.vault.put(collections.profiles, { ...s.profile, clinicalCreatorBinding: {
+  kind: 'professional', role, authorIdentifier: `urn:uuid:${safe.resourceUuid}`,
+  actorDids: [s.profile.actorDid], dcrClientIds: [s.profile.clientId],
+ } })
+ const context = { profile: { profileId: 'synthetic-publisher-gateway' }, runtime: { runtimeId: 'synthetic-publisher-gateway', runtimeType: 'backend-service' } }
+ const gateway = new OrganizationRegistrationWallet({ resolveRecipientJwk: async () => { throw new Error('unexpected reply') } })
+ await gateway.provisionCommunicationKeys(context, seed)
+ const keys = gateway.getPublicJwks(context)
+ const seen = []
+ const opened = await api.openRegisteredEmployeePublicNotifications({
+  ...s.options,
+  resolveGateway: () => ({
+   resolveRecipientJwk: async () => keys.encryption,
+   resolveGatewaySigningJwk: async () => keys.signing,
+   smartTokenVerification: { algorithm: 'ES384', resolveSigningJwk: async () => { throw new Error('unexpected SMART grant') } },
+  }),
+  fetchImpl: async (url, init) => {
+   seen.push({ url, message: (await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'), { context })).content })
+   return new Response(null, { status: 403 })
+  },
+ }, { ...s.input, idToken: 'synthetic-firebase-token' })
+ assert.deepEqual(opened.profile, { providerDid, routeContext })
+ assert.equal(opened.practitionerRoleReference, practitionerRole)
+ const entry = {
+  id: safe.resourceUuid,
+  claims: { 'DocumentReference.author': practitionerRole },
+ }
+ await assert.rejects(opened.writeDocument({ ...entry, claims: { 'DocumentReference.author': `PractitionerRole/${safe.wearableUuid}` } }),
+  api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(seen.length, 0)
+ await assert.rejects(opened.writeDocument(entry), { status: 403 })
+ assert.equal(new URL(seen[0].url).pathname, `/${routeContext.tenantId}/cds-${routeContext.jurisdiction}/v1/${routeContext.sector}/organization/org.hl7.fhir.r5/DocumentReference/_batch`)
+ assert.equal(seen[0].message.iss, s.profile.actorDid)
+ assert.equal(seen[0].message.aud, providerDid)
+ assert.equal(seen[0].message.client_id, s.profile.clientId)
+ assert.deepEqual(seen[0].message.body.data[0].resource.meta.claims, entry.claims)
+ await s.vault.delete(collections.walletSessions, s.session.id)
+ await assert.rejects(opened.writeDocument(entry), api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(seen.length, 1)
+})
+
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{
  const s=await setup(),resolve=need()
  const result=await resolve({vault:s.vault,sealer:s.sealer,collections,hostAuthorityDid,gatewayBaseUrl:safe.httpsBaseUrl,now},s.input)
