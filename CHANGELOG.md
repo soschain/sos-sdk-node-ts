@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin the verified registry release of SOS SDK Core for the FHIR chart-matching contract.
+
 - Read a provider-signed FHIR R4 summary through the registered Communication submit and poll contract, with the launch and chart identifier bound to the protected request.
 
 - Pin the published FHIR and SOS Data contracts used by registered scheduling and appointment claims.
