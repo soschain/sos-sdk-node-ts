@@ -27,6 +27,10 @@
 
 - Schedule a configured set of reminders for booked care appointments through the existing transactional task engine. Close pending reminder jobs when the appointment changes or is cancelled.
 
+- Carry verified EHR launch evidence only in the signed encrypted patient-match envelope and preserve the provider's bound denial status.
+
+- Add a provider-bound `Patient/$match` transport for native FHIR, DIDComm plaintext, and registered encrypted messages.
+
 - Reopen printed human cards from a signed registered index when the printed
   DID uses a different namespace. Verify the index provider and canonical
   individual identifier before assigning the card to the session.
