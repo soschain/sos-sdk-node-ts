@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-16
+
 - Pin the verified registry release of SOS SDK Core for the FHIR chart-matching contract.
 
 - Read a provider-signed FHIR R4 summary through the registered Communication submit and poll contract, with the launch and chart identifier bound to the protected request.
