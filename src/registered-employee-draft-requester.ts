@@ -142,9 +142,16 @@ export class RegisteredPublicNotificationGatewayError extends Error {
  constructor(readonly status: number) { super(`registered_public_notification_gateway_failed:${status}`) }
 }
 
-type PublicNotificationEntry=Readonly<{id:string;claims:Readonly<Record<string,string>>}>
+type PublicNotificationClaims = Readonly<Record<string, string | readonly string[]>>
+type PublicNotificationEntry = Readonly<{id:string;claims:PublicNotificationClaims}>
+const publicationVersionClaim = 'CommunicationRequest.meta.versionId'
 
-/** Opens only the home-organization writes used by a governed public publisher. The caller checks the current publishing grant. */
+function publicationClaim(claims: PublicNotificationClaims, key: string): string {
+ const value = claims[key]
+ return typeof value === 'string' ? value : value?.length === 1 ? value[0]! : ''
+}
+
+/** Opens the home-organization publication, management search and withdrawal operations. */
 export async function openRegisteredEmployeePublicNotifications(
  options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
 ) {
@@ -153,44 +160,113 @@ export async function openRegisteredEmployeePublicNotifications(
   =await openRegisteredEmployeeTransport(options,input,undefined,errorPrefix)
  const practitionerRoleReference=boundPractitionerRole(clinicalCreatorBinding,identity)
  const {actorDid,clientId}=identity
+ const {jurisdiction,sector,tenantId}=routeContext
+ const datasetPrefix=`${jurisdiction.toLowerCase()}_${sector}${sector==='public-health'?'_':'_public_'}`
+ const organizationReference=`Organization/${tenantId}`
  const transport=new RegisteredGatewayTransport({
   baseUrl:new URL(gatewayBaseUrl).origin,bearerToken:input.idToken,fetchImpl:options.fetchImpl,appInfo:gateway.appInfo,secureTransportAdapter,
   errorPrefix,submitError:status=>new RegisteredPublicNotificationGatewayError(status),
  })
 
- async function write(resourceType:'DocumentReference'|'CommunicationRequest',entry:PublicNotificationEntry) {
+ function requireDataset(value: string) {
+  const datasetName = assertPublicNotificationDatasetName(value)
+  if (!datasetName.startsWith(datasetPrefix)) throw denied()
+  return datasetName
+ }
+
+ function exchange(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',entry:Row) {
+  const path=buildTenantResourceActionPath({...routeContext,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType,action})
+  const thid=randomUUID()
+  return check(()=>transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body:{
+   resourceType:'Bundle',type:'batch',data:[entry],
+  }},providerDid))
+ }
+
+ async function write(resourceType:'DocumentReference'|'CommunicationRequest',entry:PublicNotificationEntry,ifMatch?:string) {
   const {id,claims}=entry
   if(!/^[A-Za-z0-9.-]{1,64}$/u.test(id))throw denied()
-  const path=buildTenantResourceActionPath({...routeContext,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType,action:'_batch'})
-  const thid=randomUUID()
-  return check(async()=>{
-   const result=await transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body:{
-    resourceType:'Bundle',type:'batch',data:[{type:`${resourceType}-v5.0.0`,id,
-     resource:{resourceType,id,meta:{claims}},request:{method:'POST',url:`${resourceType}/${id}`}}],
-   }},providerDid)
-   const entries=gatewayResponseEntries(result.poll.body)
-   const entry=entries[0]
-   const resource=entry?.resource as Record<string,unknown>|undefined
-   const response=entry?.response as Record<string,unknown>|undefined
-   if(entries.length!==1||resource?.id!==id||resource?.resourceType!==resourceType||![200,201].includes(Number(response?.status))){
-    throw new RegisteredPublicNotificationGatewayError(502)
+  const result=await exchange(resourceType,'_batch',{
+   type:`${resourceType}-v5.0.0`,id,resource:{resourceType,id,meta:{claims}},
+   request:{method:ifMatch?'PUT':'POST',url:`${resourceType}/${id}`,...(ifMatch?{ifMatch}:{})},
+  })
+  const entries=gatewayResponseEntries(result.poll.body)
+  const stored=entries[0]?.resource as Row|undefined
+  const response=entries[0]?.response as Row|undefined
+  if(entries.length!==1||stored?.id!==id||stored?.resourceType!==resourceType||![200,201].includes(Number(response?.status))){
+   throw new RegisteredPublicNotificationGatewayError(502)
+  }
+  return {result,stored}
+ }
+
+ async function readNotices(dataset: string, id?: string) {
+  const datasetName = requireDataset(dataset)
+  const result = await exchange('CommunicationRequest','_search',{
+   resource:{resourceType:'CommunicationRequest',id:'notice-search',meta:{claims:{
+    [PublicAlertOperationalClaim.DatasetName]:datasetName,
+    [CommunicationRequestClaim.Requester]:practitionerRoleReference,
+    ...(id?{[CommunicationRequestClaim.Identifier]:`urn:uuid:${id}`}:{[CommunicationRequestClaim.Status]:'active'}),
+   }}},
+  })
+  const seen = new Set<string>()
+  return gatewayResponseEntries(result.poll.body).map(entry => {
+   try {
+    const resource = own(entry.resource)
+    const noticeId = text(resource.id)
+    const claims = own(own(resource.meta).claims) as PublicNotificationClaims
+    if (resource.resourceType !== 'CommunicationRequest' || !/^[A-Za-z0-9.-]{1,64}$/u.test(noticeId)
+      || (id && id !== noticeId) || seen.has(noticeId)
+      || publicationClaim(claims, PublicAlertOperationalClaim.DatasetName) !== datasetName
+      || publicationClaim(claims, CommunicationRequestClaim.Requester) !== practitionerRoleReference
+      || publicationClaim(claims, CommunicationRequestClaim.InformationProvider) !== organizationReference) {
+     throw new RegisteredPublicNotificationGatewayError(502)
+    }
+    const status = publicationClaim(claims, CommunicationRequestClaim.Status)
+    const subject = publicationClaim(claims, CommunicationRequestClaim.Note)
+    const publishedAt = publicationClaim(claims, CommunicationRequestClaim.AuthoredOn)
+    const validUntil = publicationClaim(claims, CommunicationRequestClaim.OccurrencePeriodEnd)
+    if ((status !== 'active' && (status !== 'revoked' || !id)) || !subject
+      || !Number.isFinite(Date.parse(publishedAt)) || !(Date.parse(validUntil) > Date.parse(publishedAt))) {
+     throw new RegisteredPublicNotificationGatewayError(502)
+    }
+    seen.add(noticeId)
+    return {claims, summary:{id:noticeId,datasetName,subject,status,publishedAt,validUntil}}
+   } catch (error) {
+    if (error instanceof StoredProfileStateInvalidError) throw new RegisteredPublicNotificationGatewayError(502)
+    throw error
    }
-   return result
   })
  }
+
  return Object.freeze({
   profile:Object.freeze({providerDid,routeContext}),practitionerRoleReference,
   async writeDocument(entry:PublicNotificationEntry) {
    if(entry.claims[DocumentReferenceClaim.Author]!==practitionerRoleReference)throw denied()
-   return write('DocumentReference',entry)
+   return (await write('DocumentReference',entry)).result
   },
   async writeNotification(entry:PublicNotificationEntry) {
-   const dataset=assertPublicNotificationDatasetName(entry.claims[PublicAlertOperationalClaim.DatasetName]??'')
-   const {jurisdiction,sector,tenantId}=routeContext
-   const prefix=`${jurisdiction.toLowerCase()}_${sector}${sector==='public-health'?'_':'_public_'}`
-   if(!dataset.startsWith(prefix)||entry.claims[CommunicationRequestClaim.Requester]!==practitionerRoleReference
-    ||entry.claims[CommunicationRequestClaim.InformationProvider]!==`Organization/${tenantId}`)throw denied()
-   return write('CommunicationRequest',entry)
+   requireDataset(publicationClaim(entry.claims,PublicAlertOperationalClaim.DatasetName))
+   if(entry.claims[CommunicationRequestClaim.Requester]!==practitionerRoleReference
+    ||entry.claims[CommunicationRequestClaim.InformationProvider]!==organizationReference
+    ||entry.claims[CommunicationRequestClaim.Status]!=='active')throw denied()
+   return (await write('CommunicationRequest',entry)).result
+  },
+  async listPublicNotifications(datasetName: string) {
+   return (await readNotices(datasetName)).map(({summary})=>summary)
+  },
+  async withdrawPublicNotification({id,datasetName}: Readonly<{id:string;datasetName:string}>) {
+   if (!/^[A-Za-z0-9.-]{1,64}$/u.test(id)) throw denied()
+   const [notice] = await readNotices(datasetName,id)
+   if (!notice) throw new RegisteredPublicNotificationGatewayError(404)
+   if (notice.summary.status === 'active') {
+    const version = publicationClaim(notice.claims, publicationVersionClaim)
+    if (!/^[A-Za-z0-9.-]{1,128}$/u.test(version)) throw new RegisteredPublicNotificationGatewayError(502)
+    const {stored} = await write('CommunicationRequest',{
+     id,claims:{...notice.claims,[CommunicationRequestClaim.Status]:['revoked']},
+    },`W/"${version}"`)
+    const claims = own(own(stored!.meta).claims) as PublicNotificationClaims
+    if (publicationClaim(claims, CommunicationRequestClaim.Status) !== 'revoked') throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return {id,status:'revoked' as const}
   },
  })
 }

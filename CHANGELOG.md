@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- List exact registered public notice topics and withdraw a notice using its signed current claims and Gateway revision.
+
 - Bind registered public notification writes to the unlocked employee, home Gateway, and exact PractitionerRole. Verify the signed write result before confirming publication.
 
 ## 0.9.0 - 2026-12-16
