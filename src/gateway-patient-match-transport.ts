@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { FhirParametersResource } from 'fhir-data-utils-ts/fhir-parameters'
+import { buildIndividualSummaryRequestCommunication } from 'sos-sdk-core-ts/individual-summary-request'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
-import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
+import { GatewayResponseEntryTypes, GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
 import type { AppInfo, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
 import { gatewayResponseEntries, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 
@@ -28,33 +29,48 @@ export type GatewayPatientMatchTransportOptions = Readonly<{
   fetchImpl?: typeof fetch
 }>
 
-/** Bind the FHIR match operation to an already selected and authorized provider. */
-export function createGatewayPatientMatchTransport(options: GatewayPatientMatchTransportOptions) {
+function prepareTransport(options: GatewayPatientMatchTransportOptions, operation: 'patient_match' | 'ehr_ips') {
   const { route, profile, bearerToken, appInfo, requestTimeoutMs, fetchImpl } = options
   const url = URL.parse(options.baseUrl)
   const loopback = url?.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
   if (!url || (url.protocol !== 'https:' && !loopback) || url.username || url.password || url.search || url.hash
     || !/^[A-Za-z0-9._~+/=-]+$/u.test(bearerToken)) {
-    throw new TypeError('patient_match_invalid_provider')
+    throw new TypeError(`${operation}_invalid_provider`)
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(route.tenantId)
     || !/^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/u.test(route.jurisdiction)
     || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(route.sector)) {
-    throw new TypeError('patient_match_invalid_route')
+    throw new TypeError(`${operation}_invalid_route`)
   }
   if (profile.type === 'didcomm-encrypted' && (profile.adapter.gatewayDid !== profile.providerDid
     || !profile.clientId || /\s/u.test(profile.clientId))) {
-    throw new TypeError('patient_match_invalid_registered_transport')
+    throw new TypeError(`${operation}_invalid_registered_transport`)
   }
   if (profile.type !== 'fhir' && (!profile.senderDid.startsWith('did:') || !profile.providerDid.startsWith('did:'))) {
-    throw new TypeError('patient_match_invalid_didcomm_participants')
+    throw new TypeError(`${operation}_invalid_didcomm_participants`)
   }
   if (profile.type !== 'didcomm-encrypted' && Object.hasOwn(profile, 'ehrLaunch')) {
-    throw new TypeError('patient_match_ehr_launch_requires_encryption')
+    throw new TypeError(`${operation}_ehr_launch_requires_encryption`)
   }
   const ehrLaunch = profile.type === 'didcomm-encrypted' && profile.ehrLaunch
     ? structuredClone(profile.ehrLaunch) : undefined
 
+  const statusError = (status: number) => Object.assign(new Error(`${operation}_provider_request_failed`), { status })
+  const transport = new RegisteredGatewayTransport({
+    baseUrl: url.href.replace(/\/+$/u, ''),
+    bearerToken, appInfo, requestTimeoutMs, fetchImpl,
+    errorPrefix: operation,
+    submitError: statusError,
+    ...(profile.type === 'didcomm-encrypted' ? { secureTransportAdapter: profile.adapter } : {}),
+  })
+
+  return { transport, ehrLaunch, statusError }
+}
+
+/** Bind the FHIR match operation to an already selected and authorized provider. */
+export function createGatewayPatientMatchTransport(options: GatewayPatientMatchTransportOptions) {
+  const { route, profile, bearerToken } = options
+  const { transport, ehrLaunch, statusError } = prepareTransport(options, 'patient_match')
   const path = buildTenantResourceActionPath({
     ...route,
     version: 'v1',
@@ -62,14 +78,6 @@ export function createGatewayPatientMatchTransport(options: GatewayPatientMatchT
     format: GatewayRouteFormats.FhirApi,
     resourceType: 'Patient',
     action: '$match',
-  })
-  const statusError = (status: number) => Object.assign(new Error('patient_match_provider_request_failed'), { status })
-  const transport = new RegisteredGatewayTransport({
-    baseUrl: url.href.replace(/\/+$/u, ''),
-    bearerToken, appInfo, requestTimeoutMs, fetchImpl,
-    errorPrefix: 'patient_match',
-    submitError: statusError,
-    ...(profile.type === 'didcomm-encrypted' ? { secureTransportAdapter: profile.adapter } : {}),
   })
 
   return async ({ path: operation, body }: PatientMatchRequest): Promise<unknown> => {
@@ -108,5 +116,42 @@ export function createGatewayPatientMatchTransport(options: GatewayPatientMatchT
       if (Number.isInteger(status) && status >= 400 && status <= 599) throw statusError(status)
     }
     return decoded.body
+  }
+}
+
+
+/** Read an IPS using the same registered provider custody and the canonical Communication contract. */
+export function createRegisteredGatewayIpsTransport(options:
+  Omit<GatewayPatientMatchTransportOptions, 'profile'> &
+  Omit<Extract<Profile, { type: 'didcomm-encrypted' }>, 'type' | 'ehrLaunch'> &
+  Readonly<{ ehrLaunch: Readonly<Record<string, unknown>> }>,
+) {
+  const { route, providerDid, senderDid, clientId, adapter, ehrLaunch } = options
+  const { transport, ehrLaunch: launch } = prepareTransport({
+    ...options, profile: { type: 'didcomm-encrypted', providerDid, senderDid, clientId, adapter, ehrLaunch },
+  }, 'ehr_ips')
+  const path = buildTenantResourceActionPath({
+    ...route, version: 'v1', section: GatewayRouteSections.Individual, format: GatewayRouteFormats.FhirApi,
+    resourceType: 'Communication', action: '_batch',
+  })
+  const prefix = `${providerDid}:individual:multibase:`
+  return async ({ subject, identifier }: Readonly<{
+    subject: string
+    identifier: Readonly<{ system: string; value: string }>
+  }>): Promise<unknown> => {
+    if (!subject.startsWith(prefix) || !/^z[1-9A-HJ-NP-Za-km-z]+$/u.test(subject.slice(prefix.length))
+      || !identifier.system || !identifier.value) throw new TypeError('ehr_ips_invalid_request')
+    const request = buildIndividualSummaryRequestCommunication({
+      subjectId: subject, requesterId: senderDid, recipient: providerDid, thid: randomUUID(),
+    })
+    const { poll } = await transport.exchange(path, {
+      ...request, type: 'application/didcomm-plain+json', iss: senderDid, aud: providerDid,
+      client_id: clientId, jti: randomUUID(), ehrLaunch: { ...launch, identifier },
+    }, providerDid, { intervalMs: 150, timeoutMs: 8000 })
+    const [entry, extra] = gatewayResponseEntries(poll.body)
+    const resource = entry?.resource as Readonly<{ resourceType?: unknown; type?: unknown }> | undefined
+    if (!entry || extra || entry.type !== GatewayResponseEntryTypes.BundleSummary
+      || resource?.resourceType !== 'Bundle' || resource.type !== 'document') throw new Error('ehr_ips_invalid_document')
+    return resource
   }
 }

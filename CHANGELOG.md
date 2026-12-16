@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read a provider-signed FHIR R4 summary through the registered Communication submit and poll contract, with the launch and chart identifier bound to the protected request.
+
 - Carry verified EHR launch evidence only in the signed encrypted patient-match envelope and preserve the provider's bound denial status.
 
 - Add a provider-bound `Patient/$match` transport for native FHIR, DIDComm plaintext, and registered encrypted messages.
