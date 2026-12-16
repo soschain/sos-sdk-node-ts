@@ -3,12 +3,15 @@ import type { FhirParametersResource } from 'fhir-data-utils-ts/fhir-parameters'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
 import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
 import type { AppInfo, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
-import { RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
+import { gatewayResponseEntries, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 
 type Profile =
   | Readonly<{ type: 'fhir' }>
   | Readonly<{ type: 'didcomm-plain'; providerDid: string; senderDid: string }>
-  | Readonly<{ type: 'didcomm-encrypted'; providerDid: string; senderDid: string; clientId: string; adapter: VerifiedGatewaySecureAdapter }>
+  | Readonly<{
+    type: 'didcomm-encrypted'; providerDid: string; senderDid: string; clientId: string;
+    adapter: VerifiedGatewaySecureAdapter; ehrLaunch?: Readonly<Record<string, unknown>>;
+  }>
 
 type PatientMatchRequest = Readonly<{
   path: 'Patient/$match'
@@ -46,6 +49,11 @@ export function createGatewayPatientMatchTransport(options: GatewayPatientMatchT
   if (profile.type !== 'fhir' && (!profile.senderDid.startsWith('did:') || !profile.providerDid.startsWith('did:'))) {
     throw new TypeError('patient_match_invalid_didcomm_participants')
   }
+  if (profile.type !== 'didcomm-encrypted' && Object.hasOwn(profile, 'ehrLaunch')) {
+    throw new TypeError('patient_match_ehr_launch_requires_encryption')
+  }
+  const ehrLaunch = profile.type === 'didcomm-encrypted' && profile.ehrLaunch
+    ? structuredClone(profile.ehrLaunch) : undefined
 
   const path = buildTenantResourceActionPath({
     ...route,
@@ -83,7 +91,7 @@ export function createGatewayPatientMatchTransport(options: GatewayPatientMatchT
       aud: profile.providerDid,
       ...(profile.type === 'didcomm-plain'
         ? { id: randomUUID(), from: profile.senderDid, to: [profile.providerDid] }
-        : { jti: randomUUID(), client_id: profile.clientId }),
+        : { jti: randomUUID(), client_id: profile.clientId, ...(ehrLaunch && { ehrLaunch }) }),
       body: { resourceType: 'Bundle', type: 'batch', data: [{
         type: 'Parameters', request: { method: 'POST', url: operation }, resource: body,
       }] },
@@ -93,6 +101,11 @@ export function createGatewayPatientMatchTransport(options: GatewayPatientMatchT
     const decoded = response.body as Readonly<{ iss?: unknown; aud?: unknown; thid?: unknown; body?: unknown }> | undefined
     if (decoded?.iss !== profile.providerDid || decoded.aud !== profile.senderDid || decoded.thid !== thread) {
       throw new Error('patient_match_response_binding_invalid')
+    }
+    // The encrypted Gateway response can wrap a scoped denial in a signed error Bundle.
+    for (const entry of gatewayResponseEntries(decoded)) {
+      const status = Number((entry.response as { status?: unknown } | undefined)?.status)
+      if (Number.isInteger(status) && status >= 400 && status <= 599) throw statusError(status)
     }
     return decoded.body
   }

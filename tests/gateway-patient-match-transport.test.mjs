@@ -66,16 +66,22 @@ test('sends the same operation in DIDComm plaintext and checks the reply binding
 test('uses the registered encrypted exchange without falling back to plaintext', async () => {
   let thread
   let verified = false
+  let deny = false
+  const ehrLaunch = {
+    launch: { clientId: 'synthetic-ehr-client', purpose: 'ETREAT' },
+    identity: { issuer: 'https://ehr.example', subject: 'synthetic-clinician' },
+  }
   const transport = createGatewayPatientMatchTransport({
     ...provider,
     profile: {
-      type: 'didcomm-encrypted', providerDid, senderDid, clientId: 'synthetic-registration',
+      type: 'didcomm-encrypted', providerDid, senderDid, clientId: 'synthetic-registration', ehrLaunch,
       adapter: {
         gatewayDid: providerDid,
         pack: async message => {
           assert.equal(message.client_id, 'synthetic-registration')
           assert.equal(message.iss, senderDid)
           assert.equal(message.aud, providerDid)
+          assert.deepEqual(message.ehrLaunch, ehrLaunch)
           assert.deepEqual(message.body.data[0].resource, request.body)
           thread = message.thid
           return 'synthetic-request-jwe'
@@ -83,7 +89,8 @@ test('uses the registered encrypted exchange without falling back to plaintext',
         unpackVerified: async value => {
           assert.equal(value, 'synthetic-response-jwe')
           verified = true
-          return { iss: providerDid, aud: senderDid, thid: thread, body: result }
+          return { iss: providerDid, aud: senderDid, thid: thread,
+            body: deny ? { data: [{ response: { status: '403' } }] } : result }
         },
       },
     },
@@ -96,6 +103,14 @@ test('uses the registered encrypted exchange without falling back to plaintext',
   })
   assert.deepEqual(await transport(request), result)
   assert.equal(verified, true)
+  deny = true
+  await assert.rejects(transport(request), { status: 403 })
+})
+
+test('refuses EHR launch evidence on a plaintext profile', () => {
+  assert.throws(() => createGatewayPatientMatchTransport({
+    ...provider, profile: { type: 'fhir', ehrLaunch: { identity: { subject: 'synthetic' } } },
+  }), /ehr_launch_requires_encryption/)
 })
 
 test('does not treat a pending response or consent denial as an empty searchset', async () => {
