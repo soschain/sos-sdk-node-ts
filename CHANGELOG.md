@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin the published FHIR and SOS Data contracts used by registered scheduling and appointment claims.
+
 - Send operational calendar searches and writes through the registered organization wallet on the applicable FHIR or catalogue route.
 
 - Read managed and imported appointments through a signed, bounded organization calendar search.
