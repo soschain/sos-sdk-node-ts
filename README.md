@@ -91,6 +91,27 @@ For an employee's recorded identity when proposing draft permissions, see
 For registered individual-controller discovery and SMART subject selection, see
 [`docs/REGISTERED_PROFILE_ACCESS.md`](docs/REGISTERED_PROFILE_ACCESS.md).
 
+## Registered appointment reservations
+
+`RegisteredAppointmentReservationClient` sends centre proposals and time
+changes through the organization’s signed, encrypted `Appointment/_reserve`
+operation. Open the registered employee wallet in the BFF and derive the
+organization route, actor and registered client from that profile. Resolve the
+recipient from the selected card. The Gateway checks the employee’s current
+scheduling grant and the recipient’s provider index, then derives the time
+from the stored Slot and commits the reservation.
+
+`readReservation` reloads the committed Appointment and reservation revision
+through organization search. To move it, send the same appointment identifier,
+the previously recorded Slot and the current revision. Gateway authorization
+and active capacity are evaluated again when the move is submitted.
+
+`listOfferCalendars` matches active Schedules to published Services and Places.
+`listOfferSlots` searches one calendar and verifies the returned slots are
+future, free and on that schedule. `listReservations` reads the managed
+Appointments for the selected registered recipient within the employee's
+organization.
+
 ## BFF-owned synthetic Demo exchange
 
 The candidate `sos-sdk-node-ts/portal-care-vault` subpath prepares shared

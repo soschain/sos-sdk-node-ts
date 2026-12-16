@@ -4,6 +4,33 @@
 
 - Read a provider-signed FHIR R4 summary through the registered Communication submit and poll contract, with the launch and chart identifier bound to the protected request.
 
+- Pin the published FHIR and SOS Data contracts used by registered scheduling and appointment claims.
+
+- Send operational calendar searches and writes through the registered organization wallet on the applicable FHIR or catalogue route.
+
+- Read managed and imported appointments through a signed, bounded organization calendar search.
+
+- Carry the registered donor attendance timestamp in verified appointment readback.
+
+- Sign centre acceptance, arrival and completion for managed appointments and verify each receipt against the exact Slot, revision and resulting status.
+
+- Send registered centre cancellations with the current Slot and appointment revision and verify the resulting cancelled appointment.
+
+- Read published service calendars, future free slots and recipient appointments through the registered scheduling client.
+
+- Add a registered appointment client for signed and encrypted Gateway reservation and search, preserving the committed revision for rescheduling.
+
+- Record a typed offer or changed-time Communication for the donor in the same transaction as a verified centre’s reservation.
+- Reuse the existing appointment for centre-proposed changes and bind each donor decision to the offer revision. Keep prior responses in the audit history.
+
+- Carry appointment offers through the authenticated peer and record the donor’s AppointmentResponse, reservation state, centre notice and reminder work in one transaction.
+
+- Record one donor AppointmentResponse when the owning host verifies the exact reservation. Notify the service organization and retain booking state and reminders.
+
+- Store revision-checked opening hours and exceptions for an exact catalog service and Place. Derive their canonical Schedule identity from the registered directory.
+
+- Schedule a configured set of reminders for booked care appointments through the existing transactional task engine. Close pending reminder jobs when the appointment changes or is cancelled.
+
 - Carry verified EHR launch evidence only in the signed encrypted patient-match envelope and preserve the provider's bound denial status.
 
 - Add a provider-bound `Patient/$match` transport for native FHIR, DIDComm plaintext, and registered encrypted messages.

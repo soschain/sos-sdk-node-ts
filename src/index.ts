@@ -61,3 +61,4 @@ export * from './did-web-key-agreement.js'
 
 export * from './professional-wallet-offer.js';
 export * from './approved-proof-of-age-vault.js';
+export * from './registered-appointment-reservation.js'

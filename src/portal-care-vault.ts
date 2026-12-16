@@ -8,7 +8,8 @@ import {orchestrateEmergencyRequest,readEmergencyTriageTask,transitionEmergencyT
 import {CommunicationCategoryCodes} from 'fhir-data-utils-ts'
 import {createCommMsgExtendedDraft} from 'sos-sdk-core-ts/communication-message-draft'
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
-import {AppointmentClaim,EncounterClaim,EncounterHistoryClaim,EncounterStatusR5} from 'fhir-data-utils-ts/claims'
+import {AppointmentClaim,AppointmentStatus,EncounterClaim,EncounterHistoryClaim,EncounterStatusR5} from 'fhir-data-utils-ts/claims'
+import {AppointmentResponseStatuses,buildAppointmentResponseResource} from 'sos-data-utils-ts/scheduling'
 import {planPortalEncounterChange,type PortalEncounterSourceOutcome} from 'sos-data-utils-ts/portal-encounter-journey'
 import {buildFlatClaimResourceEntry,type FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
 import {TaskClaim} from 'sos-data-utils-ts/task-artifact-schema'
@@ -21,16 +22,33 @@ export type PortalEncounterMutation=Readonly<{
   relatedTask?:Readonly<{entry:FlatClaimResourceEntry;expectedRevision?:number}>
   status?:EncounterStatusR5;destination?:FlatClaimResourceEntry;sourceOutcome?:PortalEncounterSourceOutcome;destinationExpectedRevision?:number
 }>
+/** Existing appointment reminder windows used by the care and telephone workflows. */
+export const defaultAppointmentReminderOffsetsMinutes = Object.freeze([43200, 10080, 1440, 60])
+
 export type PortalCareStoredResource=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
   entry:FlatClaimResourceEntry;revision:number;remindAt:string|null
+  automaticReminderTimes?:readonly string[]
 }>
+export type PortalAppointmentNoticeEvent = 'offered' | 'time-changed'
 export type PortalCareNotification=Readonly<{
   id:string;scopeKey:string;subjectIdentifier:string;generationId:string;expiresAt:number
   kind:'care';resourceReference:string;occurredAt:string;readAt?:string
-  threadRecipient?:string
+  threadRecipient?:string;appointmentEvent?:PortalAppointmentNoticeEvent
   communication:ReturnType<typeof createCommMsgExtendedDraft>['message']
 }>
+export type PortalAppointmentAttendance=Readonly<{
+  appointment:PortalCareStoredResource;confirmation?:FlatClaimResourceEntry;canConfirm?:true
+  offerResponse?:FlatClaimResourceEntry;canRespondToOffer?:true;awaitingOfferResponse?:true
+}>
+type StoredAppointmentConfirmation=Pick<PortalCareStoredResource,'id'|'scopeKey'|'subjectIdentifier'|'generationId'|'expiresAt'>&Readonly<{
+  appointmentRevision:number;recordedBy:string;entry:FlatClaimResourceEntry
+}>
+export type PortalAppointmentOfferDecision=Readonly<{
+  appointmentReference:string;expectedRevision:number;decision:'accept'|'decline'
+}>
+type StoredAppointmentOfferResponse=StoredAppointmentConfirmation & Pick<PortalAppointmentOfferDecision,'decision'>
+
 export type PortalCareSaveOptions=Readonly<{expectedRevision?:number;remindAt?:string|null}>
 /** Trusted host intent; the optional planned Encounter is committed with the emergency graph. */
 export type PortalEmergencyRequestInput=EmergencyRequestInput&Readonly<{plannedEncounter?:FlatClaimResourceEntry}>
@@ -52,8 +70,23 @@ type ThreadAccess=Readonly<{
 type SealedThreadMessage=Readonly<{id:string;threadKey:string;createdAt:string;expiresAt:number;sealed:string}>
 type OpenThreadMessage=Readonly<{communication:ReturnType<typeof createCommMsgExtendedDraft>['message'];senderName:string}>
 
+export type PortalAppointmentOfferSelection=Readonly<{serviceReference:string;locationReference:string}>
+export type PortalAppointmentOfferReplacement=Readonly<{appointmentReference:string;expectedRevision:number}>
+export type PortalAppointmentOfferRequest=PortalAppointmentOfferSelection & Readonly<{
+  slotReference:string;operationId:string;replacement?:PortalAppointmentOfferReplacement
+}>
+export type PortalAppointmentOfferSlot=Readonly<{reference:string;start:string;end:string}>
+export type PortalAppointmentOffer=Readonly<{id:string;status:string}>
+type AppointmentOfferPort=Readonly<{
+  slots(selection:PortalAppointmentOfferSelection):Promise<readonly PortalAppointmentOfferSlot[]>
+  propose(request:PortalAppointmentOfferRequest):Promise<PortalAppointmentOffer>
+}>
+
 export type PortalCareOperation=
   | Readonly<{kind:'search';resourceType:PortalCareResourceType}>
+  | Readonly<{kind:'appointment-attendance'}>
+  | Readonly<{kind:'appointment-offer-slots';selection:PortalAppointmentOfferSelection}>
+  | Readonly<{kind:'propose-appointment-offer';request:PortalAppointmentOfferRequest}>
   | Readonly<{kind:'thread-messages';encounterReference:string}>
   | Readonly<{kind:'send-thread-message';encounterReference:string;operationId:string;text:string}>
   | Readonly<{kind:'save';entry:FlatClaimResourceEntry;mode:'create'|'update';options?:PortalCareSaveOptions}>
@@ -65,6 +98,9 @@ export type PortalCareOperation=
   | Readonly<{kind:'tick'}>
 export type PortalCareOperationResult=
   | Readonly<{kind:'resources';resources:readonly PortalCareStoredResource[]}>
+  | Readonly<{kind:'appointment-attendance';appointments:readonly PortalAppointmentAttendance[]}>
+  | Readonly<{kind:'appointment-offer-slots';slots:readonly PortalAppointmentOfferSlot[]}>
+  | Readonly<{kind:'appointment-offer';appointment:PortalAppointmentOffer}>
   | Readonly<{kind:'thread-messages';thread:PortalCareThread}>
   | Readonly<{kind:'thread-message';message:PortalCareThreadMessage}>
   | Readonly<{kind:'notifications';notifications:readonly PortalCareNotification[]}>
@@ -73,6 +109,14 @@ export type PortalCareOperationResult=
 export type PortalCareVaultOptions=Readonly<{
   store:TransactionalVaultRepository;scopeKey:string;subjectIdentifier:string;generationId:string
   actorIdentifier:string;recipientActorIdentifier:string;expiresAt:number;communicationsCollection:string
+  appointmentReminderOffsetsMinutes?:readonly number[]
+  /** The owning host authorizes the scheduling actor and resolves canonical slot capacity. */
+  appointmentOffers?:AppointmentOfferPort
+  /** Verified issuer for a server-side reservation transaction. */
+  appointmentOfferIssuer?:string
+  authorizeAppointmentConfirmation?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
+  authorizeAppointmentOfferResponse?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
+  readPendingAppointmentOffer?:(transaction:IVaultRepository,appointment:FlatClaimResourceEntry)=>Promise<boolean>
   /** The BFF derives authority from its verified session, selected subject and professional capabilities. */
   assertAccess:(transaction:IVaultRepository,action:'read'|'write',resourceType?:PortalCareResourceType)=>Promise<void>
   /** Optional provider/section boundary within an already authorized subject. */
@@ -102,6 +146,8 @@ export class PortalCareVaultProvider {
     for(const value of [options.scopeKey,options.subjectIdentifier,options.generationId,options.actorIdentifier,options.recipientActorIdentifier,options.communicationsCollection])
       if(typeof value!=='string'||!value.trim())throw new TypeError('care_context_invalid')
     if(!Number.isFinite(options.expiresAt)||typeof options.assertAccess!=='function')throw new TypeError('care_context_invalid')
+    if(options.appointmentReminderOffsetsMinutes?.some(offset=>!Number.isSafeInteger(offset)||offset<=0||offset>525600))
+      throw new TypeError('care_appointment_reminder_offsets_invalid')
     this.options=options;this.now=options.now??Date.now
     const prefix=`portal_care_${hash(options.scopeKey)}`
     this.collectionNames=Object.freeze({resources:portalCareResourcesCollection(options.scopeKey),tasks:`${prefix}_tasks`,communications:options.communicationsCollection})
@@ -113,6 +159,137 @@ export class PortalCareVaultProvider {
       await this.authorize(transaction,'read',resourceType)
       return (await this.resources(transaction)).filter(row=>row.entry.resourceType===resourceType)
     })
+  }
+
+  async readAppointmentOfferSlots(selection:PortalAppointmentOfferSelection){
+    validateAppointmentOfferSelection(selection,false)
+    if(!this.options.appointmentOffers)throw appointmentOfferForbidden()
+    return this.options.appointmentOffers.slots(selection)
+  }
+
+  async proposeAppointmentOffer(request:PortalAppointmentOfferRequest){
+    validateAppointmentOfferSelection(request,true)
+    if(!this.options.appointmentOffers)throw appointmentOfferForbidden()
+    return this.options.appointmentOffers.propose(request)
+  }
+
+  async appointmentsWithAttendance():Promise<readonly PortalAppointmentAttendance[]>{
+    return this.options.store.runTransaction(async transaction=>{
+      await this.authorize(transaction,'read','Appointment')
+      const appointments=(await this.resources(transaction)).filter(row=>row.entry.resourceType==='Appointment')
+      return Promise.all(appointments.map(async appointment=>{
+        const reservation=attendanceReservation(appointment)
+        if(!reservation)return {appointment}
+        const record=await transaction.get<StoredAppointmentConfirmation>(this.appointmentConfirmationsCollection,reservation.id)
+        const offer=await transaction.get<StoredAppointmentOfferResponse>(this.appointmentOfferResponsesCollection,offerResponseId(reservation.id))
+        const offerResponse=appointment.entry.claims[AppointmentClaim.Status]!==AppointmentStatus.Pending&&offer&&this.owns(offer)?offer.entry:undefined
+        const confirmation=record&&this.owns(record)?record.entry:undefined
+        const canConfirm=!confirmation&&this.canConfirmAttendance(appointment)&&await this.options.authorizeAppointmentConfirmation?.(transaction,appointment.entry)===true
+        const pending=this.isPendingOffer(appointment)
+        const canRespondToOffer=pending&&await this.options.authorizeAppointmentOfferResponse?.(transaction,appointment.entry)===true
+        const awaitingOfferResponse=pending&&(canRespondToOffer||await this.options.readPendingAppointmentOffer?.(transaction,appointment.entry)===true)
+        return {appointment,...(confirmation?{confirmation}:{}),...(canConfirm?{canConfirm:true as const}:{}),
+          ...(offerResponse?{offerResponse}:{}),...(canRespondToOffer?{canRespondToOffer:true as const}:{}),
+          ...(awaitingOfferResponse?{awaitingOfferResponse:true as const}:{})}
+      }))
+    })
+  }
+
+  /** A controller records the selected subject's response for the booked slot. */
+  async confirmAppointmentAttendance(input:Readonly<{appointmentReference:string;expectedRevision:number}>):Promise<FlatClaimResourceEntry>{
+    const authorizeConfirmation=this.options.authorizeAppointmentConfirmation
+    if(!authorizeConfirmation)throw appointmentConfirmationForbidden()
+    if(!/^Appointment\/[a-zA-Z0-9._-]{1,128}$/u.test(input.appointmentReference)||!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1)
+      throw new TypeError('care_appointment_confirmation_invalid')
+    return this.options.store.runTransaction(async transaction=>{
+      await this.authorize(transaction,'write','Appointment')
+      await this.authorize(transaction,'read','Appointment')
+      const appointment=(await this.resources(transaction)).find(row=>row.entry.reference===input.appointmentReference)
+      if(!appointment)throw new Error('care_resource_not_found')
+      await this.options.assertResourceAccess?.(transaction,'write',appointment.entry)
+      const reservation=attendanceReservation(appointment)
+      if(!reservation)throw new Error('care_appointment_state_conflict')
+      if(!await authorizeConfirmation(transaction,appointment.entry))throw appointmentConfirmationForbidden()
+      const existing=await transaction.get<StoredAppointmentConfirmation>(this.appointmentConfirmationsCollection,reservation.id)
+      if(existing&&this.owns(existing)&&(existing.appointmentRevision===input.expectedRevision||appointment.revision===input.expectedRevision))return existing.entry
+      if(appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
+      if(!this.canConfirmAttendance(appointment))throw new Error('care_appointment_state_conflict')
+      const {scopeKey,subjectIdentifier,generationId,expiresAt,actorIdentifier}=this.options
+      const response=buildAppointmentResponseResource({id:reservation.id,appointmentReference:appointment.entry.reference,
+        actorReference:canonicalClinicalSubjectReference(subjectIdentifier).replace(/^urn:uuid:/u,'Patient/'),participantStatus:AppointmentResponseStatuses.Accepted,respondedAt:new Date(this.now()).toISOString()})
+      const entry=buildFlatClaimResourceEntry({entryId:response.id,resourceType:response.resourceType,claims:response.meta.claims as Record<string,string>})
+      const saved:StoredAppointmentConfirmation={id:entry.entryId,scopeKey,subjectIdentifier,generationId,expiresAt,
+        appointmentRevision:appointment.revision,recordedBy:actorIdentifier,entry}
+      const notice={...this.notice(appointment,entry.entryId,'Attendance confirmed',reservation.organization),threadRecipient:reservation.organization}
+      await this.options.enqueueNotice?.(transaction,notice)
+      await transaction.put(this.appointmentConfirmationsCollection,saved)
+      await transaction.put(this.collectionNames.communications,notice)
+      return entry
+    })
+  }
+
+  /** Records the donor's decision alongside, and independently from, later attendance. */
+  async respondToAppointmentOffer(input:PortalAppointmentOfferDecision){
+    const authorizeResponse=this.options.authorizeAppointmentOfferResponse
+    if(!authorizeResponse)throw appointmentOfferForbidden()
+    if(!input||!/^Appointment\/[a-zA-Z0-9._-]{1,128}$/u.test(input.appointmentReference)
+      ||!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1
+      ||(input.decision!=='accept'&&input.decision!=='decline'))throw new TypeError('care_appointment_offer_invalid')
+    return this.options.store.runTransaction(async transaction=>{
+      await this.authorize(transaction,'write','Appointment')
+      await this.authorize(transaction,'read','Appointment')
+      const appointment=(await this.resources(transaction)).find(row=>row.entry.reference===input.appointmentReference)
+      if(!appointment)throw new Error('care_resource_not_found')
+      await this.options.assertResourceAccess?.(transaction,'write',appointment.entry)
+      const reservation=attendanceReservation(appointment)
+      if(!reservation)throw new Error('care_appointment_state_conflict')
+      const latestId=offerResponseId(reservation.id)
+      const existing=await transaction.get<StoredAppointmentOfferResponse>(this.appointmentOfferResponsesCollection,latestId)
+      // The same place and time can be proposed again on a later revision.
+      if(appointment.entry.claims[AppointmentClaim.Status]!==AppointmentStatus.Pending&&existing&&this.owns(existing)){
+        if(existing.decision!==input.decision)throw new Error('care_appointment_state_conflict')
+        if(existing.appointmentRevision!==input.expectedRevision&&appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
+        return {appointment,response:existing.entry}
+      }
+      if(appointment.revision!==input.expectedRevision)throw new Error('care_revision_conflict')
+      if(!this.isPendingOffer(appointment))throw new Error('care_appointment_state_conflict')
+      if(!await authorizeResponse(transaction,appointment.entry))throw appointmentOfferForbidden()
+      const id=offerResponseRevisionId(latestId,appointment.revision)
+      const accepted=input.decision==='accept'
+      const entry=this.normalize({...appointment.entry,claims:{...appointment.entry.claims,
+        [AppointmentClaim.Status]:accepted?AppointmentStatus.Booked:AppointmentStatus.Cancelled}})
+      await this.options.assertResourceAccess?.(transaction,'write',entry)
+      const {scopeKey,subjectIdentifier,generationId,expiresAt,actorIdentifier}=this.options
+      const response=buildAppointmentResponseResource({id,appointmentReference:entry.reference,
+        actorReference:canonicalClinicalSubjectReference(subjectIdentifier).replace(/^urn:uuid:/u,'Patient/'),
+        participantStatus:accepted?AppointmentResponseStatuses.Accepted:AppointmentResponseStatuses.Declined,
+        respondedAt:new Date(this.now()).toISOString()})
+      const responseEntry=buildFlatClaimResourceEntry({entryId:response.id,resourceType:response.resourceType,claims:response.meta.claims as Record<string,string>})
+      const saved:StoredAppointmentOfferResponse={id,scopeKey,subjectIdentifier,generationId,expiresAt,decision:input.decision,
+        appointmentRevision:appointment.revision,recordedBy:actorIdentifier,entry:responseEntry}
+      const record={...this.record(entry,appointment.revision+1,null),automaticReminderTimes:this.appointmentReminderTimes(entry,{})}
+      const notice={...this.notice(record,id,accepted?'Appointment offer accepted':'Appointment offer declined',reservation.organization),
+        threadRecipient:reservation.organization}
+      await this.persistChange(transaction,record,notice)
+      if(existing?.entry.entryId===latestId&&this.owns(existing)){
+        await transaction.put(this.appointmentOfferResponsesCollection,{...existing,id:offerResponseRevisionId(latestId,existing.appointmentRevision)})
+      }
+      await transaction.put(this.appointmentOfferResponsesCollection,[saved,{...saved,id:latestId}])
+      return {appointment:record,response:responseEntry}
+    })
+  }
+
+  private isPendingOffer(appointment:PortalCareStoredResource){
+    return appointment.entry.claims[AppointmentClaim.Status]===AppointmentStatus.Pending
+      &&Date.parse(appointment.entry.claims[AppointmentClaim.Start])>this.now()
+  }
+
+  private get appointmentOfferResponsesCollection(){return `${this.collectionNames.resources}_appointment_offer_responses`}
+
+  private get appointmentConfirmationsCollection(){return `${this.collectionNames.resources}_appointment_responses`}
+  private canConfirmAttendance(appointment:PortalCareStoredResource){
+    return appointment.entry.claims[AppointmentClaim.Status]===AppointmentStatus.Booked
+      &&Date.parse(appointment.entry.claims[AppointmentClaim.Start])>this.now()
   }
 
   /** Trusted BFF fixtures are atomic and never overwrite later user edits or emit delivery claims. */
@@ -140,24 +317,25 @@ export class PortalCareVaultProvider {
     if(entry.resourceType==='ServiceRequest'||entry.resourceType==='Communication'||isEmergencyTriage(entry))throw new TypeError('care_emergency_write_requires_transaction')
     if(mode!=='create'&&mode!=='update')throw new TypeError('care_mutation_invalid')
     const remindAt=this.reminderDate(entry,options)
+    const automaticReminderTimes=this.appointmentReminderTimes(entry,options)
     return this.options.store.runTransaction(async transaction=>{
       await this.authorize(transaction,'write',entry.resourceType as PortalCareResourceType)
       await this.options.assertResourceAccess?.(transaction,'write',entry)
       const id=this.resourceId(entry),previous=await transaction.get<PortalCareStoredResource>(this.collectionNames.resources,id)
       if(previous&&this.owns(previous))await this.options.assertResourceAccess?.(transaction,'write',previous.entry)
       if(previous&&this.owns(previous)&&isEmergencyTriage(previous.entry))throw new TypeError('care_emergency_write_requires_transaction')
-      if(previous&&this.owns(previous)&&equal(previous.entry,entry)&&previous.remindAt===remindAt)return previous
+      if(previous&&this.owns(previous)&&equal(previous.entry,entry)&&previous.remindAt===remindAt
+        &&(previous.automaticReminderTimes??[]).join()===automaticReminderTimes.join())return previous
       if(mode==='create'&&previous)throw new Error('care_resource_conflict')
       if(mode==='update'&&(!previous||!this.owns(previous)))throw new Error('care_resource_not_found')
       if(options.expectedRevision!==undefined&&previous?.revision!==options.expectedRevision)throw new Error('care_revision_conflict')
-      const jobs=await this.taskRepository(transaction)
-      const record=this.record(entry,(previous?.revision??0)+1,remindAt)
-      await this.replaceReminder(this.taskService(jobs),jobs,record)
-      const notice=this.notice(record,`${record.id}-${record.revision}`,`${entry.resourceType} ${mode==='create'?'created':'updated'}`)
-      await this.options.enqueueNotice?.(transaction,notice)
-      await transaction.put(this.collectionNames.resources,record)
-      await transaction.put(this.collectionNames.communications,notice)
-      await jobs.flush()
+      const record={...this.record(entry,(previous?.revision??0)+1,remindAt),
+        ...(automaticReminderTimes.length?{automaticReminderTimes}:{})}
+      const appointmentEvent=this.appointmentNoticeEvent(record,previous)
+      const text=appointmentEvent==='offered'?'Appointment offered':appointmentEvent==='time-changed'?'New appointment time proposed'
+        :`${entry.resourceType} ${mode==='create'?'created':'updated'}`
+      const notice=this.notice(record,`${record.id}-${record.revision}`,text)
+      await this.persistChange(transaction,record,appointmentEvent?{...notice,appointmentEvent}:notice)
       return record
     })
   }
@@ -558,30 +736,58 @@ export class PortalCareVaultProvider {
     if(typeof value!=='string'||!Number.isFinite(Date.parse(value)))throw new TypeError('care_reminder_date_invalid')
     return new Date(value).toISOString()
   }
+  private appointmentReminderTimes(entry:FlatClaimResourceEntry,options:PortalCareSaveOptions):readonly string[]{
+    if(options.remindAt!==undefined||entry.resourceType!=='Appointment'||entry.claims[AppointmentClaim.Status]!=='booked')return []
+    const start=Date.parse(entry.claims[AppointmentClaim.Start]??'')
+    if(!Number.isFinite(start))return []
+    return [...new Set(this.options.appointmentReminderOffsetsMinutes??[])]
+      .map(offset=>start-offset*60_000).filter(time=>Number.isFinite(new Date(time).getTime()))
+      .map(time=>new Date(time).toISOString()).sort()
+  }
   private taskService(repository:TaskRepository){return new TaskService({repository,now:()=>new Date(this.now())})}
   private async taskRepository(transaction:IVaultRepository){
     const rows=await transaction.query<TaskRecord>(this.collectionNames.tasks,{where:[{attribute:'subjectId',equals:this.options.subjectIdentifier}]})
     const own=rows.filter(row=>row.metadata['scope-key']===this.options.scopeKey&&row.metadata['generation-id']===this.options.generationId)
     return new BufferedVaultTaskRepository(own,transaction,this.collectionNames.tasks)
   }
+  private appointmentNoticeEvent(record:PortalCareStoredResource,previous?:PortalCareStoredResource):PortalAppointmentNoticeEvent|undefined{
+    const issuer=this.options.appointmentOfferIssuer
+    if(!issuer||record.entry.resourceType!=='Appointment'||!this.isPendingOffer(record))return
+    const reservation=attendanceReservation(record)
+    if(reservation?.organization!==issuer)return
+    if(!previous)return 'offered'
+    if(attendanceReservation(previous)?.id!==reservation.id)return 'time-changed'
+  }
+
+  private async persistChange(transaction:IVaultRepository,record:PortalCareStoredResource,notice:PortalCareNotification){
+    const jobs=await this.taskRepository(transaction)
+    await this.replaceReminder(this.taskService(jobs),jobs,record)
+    await this.options.enqueueNotice?.(transaction,notice)
+    await transaction.put(this.collectionNames.resources,record)
+    await transaction.put(this.collectionNames.communications,notice)
+    await jobs.flush()
+  }
+
   private async replaceReminder(engine:TaskService,repository:TaskRepository,record:PortalCareStoredResource){
     for(const job of await repository.list({subjectId:this.options.subjectIdentifier})){
       if(job.metadata.focus===record.entry.reference&&!['completed','cancelled'].includes(job.status))
         await engine.closeTask({taskId:job.id,status:'cancelled',reason:'care-resource-changed'})
     }
-    if(!record.remindAt)return
-    const id=hash(`${record.id}\0${record.revision}\0${record.remindAt}`)
+    const times=record.remindAt?[record.remindAt]:(record.automaticReminderTimes??[]).filter(time=>Date.parse(time)>this.now())
     const dueAt=record.entry.resourceType==='Task'?(record.entry.claims[TaskClaim.AutoCloseAt]||record.entry.claims[TaskClaim.WindowEnd]):record.entry.claims[AppointmentClaim.End]
-    await engine.createTask({id,subjectId:this.options.subjectIdentifier,title:`${record.entry.resourceType} reminder`,channels:['push'],status:'active',...(dueAt?{dueAt}:{}),metadata:{
-      focus:record.entry.reference,'scope-key':this.options.scopeKey,'generation-id':this.options.generationId,'resource-revision':String(record.revision),owner:this.options.recipientActorIdentifier,
-    }})
-    await engine.scheduleTask({taskId:id,scheduledFor:record.remindAt})
+    for(const time of times){
+      const id=hash(`${record.id}\0${record.revision}\0${time}`)
+      await engine.createTask({id,subjectId:this.options.subjectIdentifier,title:`${record.entry.resourceType} reminder`,channels:['push'],status:'active',...(dueAt?{dueAt}:{}),metadata:{
+        focus:record.entry.reference,'scope-key':this.options.scopeKey,'generation-id':this.options.generationId,'resource-revision':String(record.revision),owner:this.options.recipientActorIdentifier,
+      }})
+      await engine.scheduleTask({taskId:id,scheduledFor:time})
+    }
   }
-  private notice(record:PortalCareStoredResource,id:string,text:string):PortalCareNotification{
+  private notice(record:PortalCareStoredResource,id:string,text:string,recipient=this.options.recipientActorIdentifier):PortalCareNotification{
     const {scopeKey,subjectIdentifier,generationId,expiresAt}=this.options,occurredAt=new Date(this.now()).toISOString()
     const parent=buildSubjectCommunicationGroupReference(subjectIdentifier)
     const draft=createCommMsgExtendedDraft({messageId:id,thid:`${id}-request`,subject:subjectIdentifier,sender:this.options.actorIdentifier,sent:occurredAt,status:'completed',category:CommunicationCategoryCodes.Notification.claim,claims:{
-      [CommunicationClaim.Identifier]:id,[CommunicationClaim.Subject]:subjectIdentifier,[CommunicationClaim.Recipient]:this.options.recipientActorIdentifier,
+      [CommunicationClaim.Identifier]:id,[CommunicationClaim.Subject]:subjectIdentifier,[CommunicationClaim.Recipient]:recipient,
       [CommunicationClaim.ContentReference]:record.entry.reference,[CommunicationClaim.Text]:text,[CommunicationClaim.PartOf]:parent,
     }})
     return {id,scopeKey,subjectIdentifier,generationId,expiresAt,kind:'care',resourceReference:record.entry.reference,occurredAt,communication:{...draft.message,pthid:parent}}
@@ -591,10 +797,13 @@ export class PortalCareVaultProvider {
 /** Shared operation boundary; callers supply the already authorized provider, never browser authority flags. */
 export async function executePortalCareOperation(provider:PortalCareVaultProvider,input:PortalCareOperation):Promise<PortalCareOperationResult>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new TypeError('care_operation_invalid')
-  const allowed:Record<string,readonly string[]>={search:['kind','resourceType'],'thread-messages':['kind','encounterReference'],'send-thread-message':['kind','encounterReference','operationId','text'],save:['kind','entry','mode','options'],encounter:['kind','mutation'],emergency:['kind','request'],'emergency-triage':['kind','mutation'],notifications:['kind'],acknowledge:['kind','id'],tick:['kind']}
+  const allowed:Record<string,readonly string[]>={search:['kind','resourceType'],'appointment-attendance':['kind'],'appointment-offer-slots':['kind','selection'],'propose-appointment-offer':['kind','request'],'thread-messages':['kind','encounterReference'],'send-thread-message':['kind','encounterReference','operationId','text'],save:['kind','entry','mode','options'],encounter:['kind','mutation'],emergency:['kind','request'],'emergency-triage':['kind','mutation'],notifications:['kind'],acknowledge:['kind','id'],tick:['kind']}
   if(!allowed[input.kind]||Object.keys(input).some(key=>!allowed[input.kind].includes(key)))throw new TypeError('care_operation_invalid')
   if(input.kind==='thread-messages')return {kind:'thread-messages',thread:await provider.readThreadMessages(input.encounterReference)}
   if(input.kind==='send-thread-message')return {kind:'thread-message',message:await provider.sendThreadMessage(input)}
+  if(input.kind==='appointment-offer-slots')return {kind:input.kind,slots:await provider.readAppointmentOfferSlots(input.selection)}
+  if(input.kind==='propose-appointment-offer')return {kind:'appointment-offer',appointment:await provider.proposeAppointmentOffer(input.request)}
+  if(input.kind==='appointment-attendance')return {kind:'appointment-attendance',appointments:await provider.appointmentsWithAttendance()}
   if(input.kind==='search')return {kind:'resources',resources:await provider.search(input.resourceType)}
   if(input.kind==='encounter')return {kind:'resources',resources:await provider.mutateEncounter(input.mutation)}
   if(input.kind==='emergency')return {kind:'resources',resources:await provider.requestEmergency(input.request)}
@@ -611,6 +820,27 @@ export async function executePortalCareOperation(provider:PortalCareVaultProvide
   throw new TypeError('care_operation_invalid')
 }
 
+function validateAppointmentOfferSelection(input:unknown,propose:boolean){
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new TypeError('care_appointment_offer_invalid')
+  const selection=input as Partial<PortalAppointmentOfferRequest>
+  const allowed=propose?['serviceReference','locationReference','slotReference','operationId','replacement']:['serviceReference','locationReference']
+  const validReference=(value:unknown,pattern:RegExp)=>typeof value==='string'&&pattern.test(value)
+  if(Object.keys(selection).some(key=>!allowed.includes(key))
+    ||!validReference(selection.serviceReference,/^HealthcareService\/[a-zA-Z0-9.-]{1,64}$/u)
+    ||!validReference(selection.locationReference,/^Location\/[a-zA-Z0-9.-]{1,64}$/u)
+    ||propose&&(!validReference(selection.slotReference,/^Slot\/[a-zA-Z0-9.-]{1,64}$/u)
+      ||!validReference(selection.operationId,/^[a-zA-Z0-9._-]{1,96}$/u)))throw new TypeError('care_appointment_offer_invalid')
+  if(selection.replacement!==undefined){
+    const replacement=selection.replacement
+    if(!replacement||typeof replacement!=='object'||Array.isArray(replacement)
+      ||Object.keys(replacement).some(key=>!['appointmentReference','expectedRevision'].includes(key))
+      ||!validReference(replacement.appointmentReference,/^Appointment\/[a-zA-Z0-9._-]{1,128}$/u)
+      ||!Number.isSafeInteger(replacement.expectedRevision)||replacement.expectedRevision<1)throw new TypeError('care_appointment_offer_invalid')
+  }
+}
+
+function appointmentOfferForbidden(){return Object.assign(new Error('care_appointment_offer_forbidden'),{status:403})}
+
 /** Transaction-local unit of work, not a second backing store. All vault reads precede flush. */
 class BufferedVaultTaskRepository implements TaskRepository {
   private readonly rows:Map<string,TaskRecord>
@@ -622,6 +852,17 @@ class BufferedVaultTaskRepository implements TaskRepository {
   async delete(id:string){this.rows.delete(id);this.pending.add(id)}
   async flush(){for(const id of this.pending){const row=this.rows.get(id);if(row)await this.vault.put(this.collection,row);else await this.vault.delete(this.collection,id)}}
 }
+function appointmentConfirmationForbidden(){return Object.assign(new Error('care_appointment_confirmation_forbidden'),{status:403})}
+function attendanceReservation(appointment:PortalCareStoredResource){
+  const claims=appointment.entry.claims,actors=claims[AppointmentClaim.ParticipantActor]?.split(',')??[]
+  const organizations=actors.filter(actor=>/^Organization\/[a-zA-Z0-9.-]{1,64}$/u.test(actor))
+  const services=actors.filter(actor=>/^HealthcareService\/[a-zA-Z0-9.-]{1,64}$/u.test(actor))
+  const slot=claims[AppointmentClaim.Slot],start=claims[AppointmentClaim.Start],end=claims[AppointmentClaim.End]
+  if(organizations.length!==1||services.length!==1||!/^Slot\/[a-zA-Z0-9.-]{1,64}$/u.test(slot??'')||!start||!end)return undefined
+  return {organization:organizations[0],id:hash([appointment.id,organizations[0],services[0],slot,start,end].join('\0'))}
+}
+function offerResponseId(reservationId:string){return hash(`appointment-offer-response\0${reservationId}`)}
+function offerResponseRevisionId(latestId:string,revision:number){return hash([latestId,revision].join('\0'))}
 function hash(value:string){return createHash('sha256').update(value).digest('hex')}
 function withoutClockClaim(entry:FlatClaimResourceEntry,key:string):FlatClaimResourceEntry{
   return {...entry,claims:Object.fromEntries(Object.entries(entry.claims).filter(([name])=>name!==key))}

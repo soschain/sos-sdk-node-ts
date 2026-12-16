@@ -84,3 +84,45 @@ test('publishes a reviewed Demo product batch as one write and preserves other p
   const manual=await provider.execute({kind:'save',expectedRevision:3,resources:[manualUpdate]})
   assert.deepEqual(manual.reviewedOfferings.map(item=>[item.type,item.id]),[['Product','collar'],['Service','tracker']])
 })
+
+test('publishes independent service calendars at a shared registered Place through the peer vault', async () => {
+  const scope = buildDemoWorkspaceScope({deployment:'test',network:'demo',portalFamily:'soschain',tenantId:'demo-soschain'})
+  const store = new TransactionalMemoryVaultRepository()
+  const organizationReference = `Organization/${safe.demoOrganizationUuids.healthCare}`
+  const participant = {actorIdentifier:`urn:uuid:${safe.resourceUuid}`,organizationReference}
+  const provider = new OrganizationCatalogVaultProvider({store,collection:'catalog-test',organizationReference,expiresAt:Date.now()+60_000})
+  const bearer = 'fixture-service-token-at-least-32-characters'
+  const handler = createPortalDemoExchangeHandler({exchange:new PortalDemoExchange({store}),scope,bearer,
+    catalogProvider: async input => {
+      if (input.participant.organizationReference !== organizationReference) throw Object.assign(new Error('catalog_forbidden'),{status:403})
+      return provider.execute(input.catalog)
+    }})
+  const client = new PortalDemoExchangeClient({baseUrl:'http://localhost',bearer,fetchImpl:async(url,init)=>handler(new Request(url,init))})
+  const {departmentUuid, serviceUuid, scheduleUuid} = safe.organizationScopedResources
+  const placeId = safe.resourceUuid
+  const locationReference = `Location/${placeId}`
+  const department = {resourceType:'Organization',id:departmentUuid,meta:{claims:{}}}
+  const place = {resourceType:'Place',id:placeId,meta:{claims:{'org.schema.Place.address.addressCountry':'CA'}}}
+  const service = id => ({resourceType:'HealthcareService',id,meta:{claims:{
+    'HealthcareService.active':true,
+    'HealthcareService.organization':`Organization/${departmentUuid}`,
+    'HealthcareService.location':[locationReference],
+    'HealthcareService.service-type':['http://terminology.hl7.org/CodeSystem/service-type|51'],
+  }}})
+  const resources = [department,place,service(serviceUuid),service(scheduleUuid)]
+  await client.catalog(scope,participant,{kind:'save',expectedRevision:0,resources})
+  const rules = {locationReference,startDate:'2026-09-01',endDate:'2026-09-07',timeZone:'America/Vancouver',slotMinutes:30,
+    periods:[{daysOfWeek:[2],startTime:'09:00',endTime:'10:00',locationReferences:[locationReference]}],exceptions:[]}
+  const wholeBlood = {kind:'save-calendar',expectedRevision:1,calendar:{...rules,healthcareServiceReference:`HealthcareService/${serviceUuid}`}}
+  const plasma = {kind:'save-calendar',expectedRevision:2,calendar:{...rules,slotMinutes:60,healthcareServiceReference:`HealthcareService/${scheduleUuid}`}}
+  await client.catalog(scope,participant,wholeBlood)
+  await client.catalog(scope,participant,plasma)
+  await assert.rejects(client.catalog(scope,participant,plasma), /catalog_revision_conflict/u)
+  await assert.rejects(client.catalog(scope,participant,{...wholeBlood,expectedRevision:3,calendar:{...wholeBlood.calendar,locationReference:'Location/foreign'}}), /catalog_calendar_location_invalid/u)
+  await client.catalog(scope,participant,{kind:'save',expectedRevision:3,resources:[]})
+  const {calendars} = await client.catalog(scope,participant,{kind:'read'})
+  assert.deepEqual(calendars.map(({healthcareServiceReference,slotMinutes})=>[healthcareServiceReference,slotMinutes]),[
+    [wholeBlood.calendar.healthcareServiceReference,30],[plasma.calendar.healthcareServiceReference,60],
+  ])
+  assert.notEqual(calendars[0].scheduleUrnsByLocation[locationReference],calendars[1].scheduleUrnsByLocation[locationReference])
+})
