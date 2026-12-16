@@ -1,3 +1,7 @@
+import {
+  humanDonationNotificationTopics, normalizeNotificationComposerDraft,
+  type NotificationComposerDraft, type PublicNotificationRecord,
+} from 'sos-data-utils-ts/public-notifications'
 import type {PortalDemoClinicalAuthorContext} from './portal-demo-clinical-author-context.js'
 import {SOSCHAIN_DEMO_ORGANIZATIONS,SOSCHAIN_PROFESSIONAL_DEMO_PROFILES} from 'sos-data-utils-ts/portal-access-profiles'
 import {normalizeConsentTarget} from 'sos-data-utils-ts/consent-coverage'
@@ -197,7 +201,7 @@ export class PortalDemoExchange {
 }
 
 /** These fields are supplied only by the authenticated peer BFF after resolving its protected profile. */
-export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext;threadAuthorReference?:string}>
+export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;publicDonationNoticeWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext;threadAuthorReference?:string}>
 
 /** BFF-only input: callers derive the account identifier from verified authentication, never a form field. */
 export function derivePortalDemoOrganizationIdentity(scopeKey:string,accountIdentifier:string,sector:string){
@@ -245,6 +249,21 @@ export type PortalDemoCatalogSnapshot=OrganizationCatalogVaultSnapshot&Readonly<
  offerings?:readonly import('antifraud-data-utils-ts/public-offering-catalog').PublicOffering[]
 }>
 export type PortalDemoCatalogProvider=(input:Readonly<{scope:DemoWorkspaceScope;participant:PortalDemoCareParticipant;catalog:OrganizationCatalogVaultOperation}>)=>Promise<PortalDemoCatalogSnapshot>
+export type PortalDemoDonationNoticeCommand =
+  | Readonly<{kind:'list';datasetName:string}>
+  | Readonly<{kind:'publish';operationId:string;draft:NotificationComposerDraft}>
+  | Readonly<{kind:'withdraw';datasetName:string;notificationId:string}>
+
+export type PortalDemoDonationNoticeResult =
+  | Readonly<{kind:'list';notices:readonly PublicNotificationRecord[]}>
+  | Readonly<{kind:'publish'|'withdraw';notificationId:string}>
+
+export type PortalDemoDonationNoticeProvider = (input:Readonly<{
+  scope:DemoWorkspaceScope
+  participant:PortalDemoCareParticipant
+  command:PortalDemoDonationNoticeCommand
+}>)=>Promise<PortalDemoDonationNoticeResult>
+
 export type PortalDemoRegistrationProvider=(input:Readonly<{scope:DemoWorkspaceScope;participant:PortalDemoCareParticipant;command:SubjectRegistrationCommand}>)=>Promise<ProvisionalSubjectRegistrationReceipt>
 export type PortalDemoRegistrationReadProvider=(input:Readonly<{scope:DemoWorkspaceScope;participant:PortalDemoCareParticipant;registrationId:string}>)=>Promise<ProvisionalSubjectRegistrationReceipt>
 export type PortalDemoSubjectEvidenceProvider=Readonly<{
@@ -264,7 +283,7 @@ export type PortalDemoSubjectAgeReviewProvider=(input:Readonly<{
 const EVIDENCE_TRANSFER_HEADER='x-portal-evidence-transfer'
 // Each file rounds independently; reserve separate bounded JSON/metadata overhead.
 const EVIDENCE_TRANSFER_LIMIT=PendingSubjectEvidencePolicy.maxFiles*4*Math.ceil(PendingSubjectEvidencePolicy.maxFileBytes/3)+64*1024
-export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider}>) {
+export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;donationNoticeProvider?:PortalDemoDonationNoticeProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider}>) {
   const authorized=serviceCredential(options.bearer)
   collections(options.scope)
   return async(request:Request):Promise<Response>=>{
@@ -311,6 +330,20 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
         return Response.json({result})
       }
       if(['consent','care','catalog','careInboxSubjects','clinicalDocument'].includes(body.operation))validateVerifiedPhone(body.participant?.verifiedPhone)
+      if(body.operation==='donationNotice'){
+        const headers={'cache-control':'no-store'}
+        if(!options.donationNoticeProvider)return Response.json({error:'demo_donation_notice_provider_unavailable'},{status:503,headers})
+        if(!hasOnlyKeys(body,['operation','scope','participant','command'])
+          ||!hasOnlyKeys(body.participant,['actorIdentifier','professionalGroupReference','profileId','profileExpiresAt',
+            'organizationReference','organizationSpaceKey','sector','departmentId','roleClaim','encounterWrite','schedulingWrite','publicDonationNoticeWrite'])
+          ||typeof body.participant.actorIdentifier!=='string'||!body.participant.actorIdentifier.trim()){
+          throw new TypeError('demo_donation_notice_request_invalid')
+        }
+        const result=await options.donationNoticeProvider({
+          scope:options.scope,participant:body.participant,command:normalizeDonationNoticeCommand(body.command),
+        })
+        return Response.json({result},{headers})
+      }
       if(body.operation==='catalog'){
         if(!options.catalogProvider)throw new Error('demo_catalog_provider_unavailable')
         if(typeof body.participant?.actorIdentifier!=='string'||!body.participant.actorIdentifier)throw new TypeError('catalog_request_invalid')
@@ -397,7 +430,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
       const code=/^(?:demo_|portal_rtc_|care_|encounter_|consent_|catalog_|subject_registration_)[a-z0-9_]+$/u.test(message)?message
         :error instanceof SyntaxError||error instanceof TypeError?'demo_exchange_request_invalid':'demo_exchange_failed'
       const status=code==='demo_exchange_failed'?502:code==='subject_registration_evidence_too_large'?413:code==='subject_registration_evidence_expired'?410:code==='subject_registration_evidence_integrity'?409:['demo_care_provider_unavailable','care_document_provider_unavailable','demo_consent_provider_unavailable','demo_catalog_provider_unavailable','subject_registration_provider_unavailable','subject_registration_evidence_provider_unavailable'].includes(code)?503:['care_context_expired','care_document_context_expired'].includes(code)?401
-        :code==='demo_card_not_found'||code.startsWith('care_')&&code.endsWith('_not_found')||code.startsWith('subject_registration_')&&code.endsWith('_not_found')?404
+        :code==='demo_card_not_found'||code==='demo_donation_notice_not_found'||code.startsWith('care_')&&code.endsWith('_not_found')||code.startsWith('subject_registration_')&&code.endsWith('_not_found')?404
           :/forbidden|required|identity_mismatch/u.test(code)?403:/transition_invalid|revision_conflict|resource_conflict|idempotency_conflict|request_conflict|^care_thread_message_conflict$/u.test(code)?409:400
       return Response.json({error:code},{status})
     }
@@ -492,6 +525,9 @@ export class PortalDemoExchangeClient {
     return result
   }
   careInboxSubjects(scope:DemoWorkspaceScope,participant:PortalDemoCareParticipant):Promise<readonly string[]>{return this.call({operation:'careInboxSubjects',scope,participant})}
+  donationNotice(scope:DemoWorkspaceScope,participant:PortalDemoCareParticipant,command:PortalDemoDonationNoticeCommand):Promise<PortalDemoDonationNoticeResult>{
+    return this.call({operation:'donationNotice',scope,participant,command})
+  }
   catalog(scope:DemoWorkspaceScope,participant:PortalDemoCareParticipant,catalog:OrganizationCatalogVaultOperation):Promise<PortalDemoCatalogSnapshot>{return this.call({operation:'catalog',scope,participant,catalog})}
   consent(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,consent:PortalDemoConsentOperation):Promise<PortalDemoConsentResult>{return this.call({operation:'consent',scope,subjectIdentifier,participant,consent})}
   private async call<T>(body:object,evidenceTransfer=false):Promise<T> {
@@ -500,6 +536,46 @@ export class PortalDemoExchangeClient {
     if(!response.ok) throw Object.assign(new Error(payload.error||'demo_exchange_failed'),{status:response.status})
     return payload.result
   }
+}
+
+function hasOnlyKeys(value:unknown, keys:readonly string[]):value is Record<string,unknown>{
+  return Boolean(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(key=>keys.includes(key)))
+}
+
+function donationDataset(value:unknown):string{
+  if(typeof value==='string'){
+    const region=value.split('_',1)[0]!
+    try {
+      if(humanDonationNotificationTopics(region).some(topic=>topic.datasetName===value))return value
+    } catch {
+      // Invalid regions and non-donation channels are outside this operation.
+    }
+  }
+  throw new TypeError('demo_donation_notice_topic_invalid')
+}
+
+function normalizeDonationNoticeCommand(value:unknown):PortalDemoDonationNoticeCommand{
+  const invalid=()=>new TypeError('demo_donation_notice_request_invalid')
+  const identifier=(id:unknown)=>{
+    if(typeof id!=='string'||!/^[a-zA-Z0-9._-]{1,96}$/u.test(id))throw invalid()
+    return id
+  }
+  if(hasOnlyKeys(value,['kind','datasetName'])&&value.kind==='list'){
+    return {kind:'list',datasetName:donationDataset(value.datasetName)}
+  }
+  if(hasOnlyKeys(value,['kind','datasetName','notificationId'])&&value.kind==='withdraw'){
+    return {kind:'withdraw',datasetName:donationDataset(value.datasetName),notificationId:identifier(value.notificationId)}
+  }
+  if(hasOnlyKeys(value,['kind','operationId','draft'])&&value.kind==='publish'){
+    const draft=value.draft
+    if(!hasOnlyKeys(draft,['audience','subject','bodyMarkdown','priority','validUntil','attachments'])
+      ||!hasOnlyKeys(draft.audience,['mode','datasetName'])||draft.audience.mode!=='public-dataset'
+      ||!Array.isArray(draft.attachments)||draft.attachments.length||typeof draft.subject!=='string'
+      ||typeof draft.bodyMarkdown!=='string'||typeof draft.priority!=='string'||typeof draft.validUntil!=='string')throw invalid()
+    donationDataset(draft.audience.datasetName)
+    return {kind:'publish',operationId:identifier(value.operationId),draft:normalizeNotificationComposerDraft(draft as NotificationComposerDraft)}
+  }
+  throw invalid()
 }
 
 function registrationIdentifier(input:unknown):string{

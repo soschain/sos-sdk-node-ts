@@ -1,4 +1,4 @@
-// Flow contract: one draft-requester identity comes only from exact completed DCR consumption plus current PIN-sealed registered custody; phone/email, provider/route/role/installation, revision, lock and asynchronous races stay bound, expired invitations do not expire completed enrollment and no seed/token or active permission is returned.
+// Flow contract: one draft-requester identity comes only from exact completed DCR consumption plus current PIN-sealed registered custody; phone/email, provider/route/role/installation, revision, lock and asynchronous races stay bound, expired invitations do not expire completed enrollment and no seed/token or active permission is returned. The publishing adapter binds each encrypted create to that same employee, organization and PractitionerRole.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createHash} from 'node:crypto'
@@ -6,6 +6,10 @@ import {readFileSync} from 'node:fs'
 import {decodeJwt} from 'jose'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import * as api from '../dist/index.js'
+import { CommunicationRequestClaim } from 'fhir-data-utils-ts/claims'
+import { humanDonationNotificationTopics, PublicAlertOperationalClaim } from 'sos-data-utils-ts/public-notifications'
+import { createHostedDidWeb } from 'sos-data-utils-ts/hosted-did'
+import { getHealthcareRoleByClaim } from 'sos-data-utils-ts/healthcare-roles'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
@@ -79,6 +83,131 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
  await assert.rejects(patientAccess.requestAccess('associate'),api.RegisteredEmployeeDraftRequesterDeniedError)
  assert.equal(fetches,0)
 })
+test('binds public notification writes to the registered employee and refuses a changed PIN session', async () => {
+ const s = await setup()
+ const occupation = getHealthcareRoleByClaim(role)
+ assert.ok(occupation)
+ const clinicalRole = `${occupation.codingSystem}|${occupation.code}`
+ const practitionerRole = `PractitionerRole/${safe.resourceUuid}`
+ await s.vault.put(collections.profiles, { ...s.profile, clinicalCreatorBinding: {
+  kind: 'professional', role: clinicalRole, authorIdentifier: `urn:uuid:${safe.resourceUuid}`,
+  actorDids: [s.profile.actorDid], dcrClientIds: [s.profile.clientId],
+ } })
+ const context = { profile: { profileId: 'synthetic-publisher-gateway' }, runtime: { runtimeId: 'synthetic-publisher-gateway', runtimeType: 'backend-service' } }
+ const gateway = new OrganizationRegistrationWallet({ resolveRecipientJwk: async () => { throw new Error('unexpected reply') } })
+ await gateway.provisionCommunicationKeys(context, seed)
+ const keys = gateway.getPublicJwks(context)
+ const seen = []
+ const opened = await api.openRegisteredEmployeePublicNotifications({
+  ...s.options,
+  resolveGateway: () => ({
+   resolveRecipientJwk: async () => keys.encryption,
+   resolveGatewaySigningJwk: async () => keys.signing,
+   smartTokenVerification: { algorithm: 'ES384', resolveSigningJwk: async () => { throw new Error('unexpected SMART grant') } },
+  }),
+  fetchImpl: async (url, init) => {
+   seen.push({ url, message: (await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'), { context })).content })
+   return new Response(null, { status: 403 })
+  },
+ }, { ...s.input, idToken: 'synthetic-firebase-token' })
+ assert.deepEqual(opened.profile, { providerDid, routeContext })
+ assert.equal(opened.practitionerRoleReference, practitionerRole)
+ const entry = {
+  id: safe.resourceUuid,
+  claims: { 'DocumentReference.author': practitionerRole },
+ }
+ await assert.rejects(opened.writeDocument({ ...entry, claims: { 'DocumentReference.author': `PractitionerRole/${safe.wearableUuid}` } }),
+  api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(seen.length, 0)
+ await assert.rejects(opened.writeDocument(entry), { status: 403 })
+ assert.equal(new URL(seen[0].url).pathname, `/${routeContext.tenantId}/cds-${routeContext.jurisdiction}/v1/${routeContext.sector}/organization/org.hl7.fhir.r5/DocumentReference/_batch`)
+ assert.equal(seen[0].message.iss, s.profile.actorDid)
+ assert.equal(seen[0].message.aud, providerDid)
+ assert.equal(seen[0].message.client_id, s.profile.clientId)
+ assert.deepEqual(seen[0].message.body.data[0].resource.meta.claims, entry.claims)
+ await s.vault.delete(collections.walletSessions, s.session.id)
+ await assert.rejects(opened.writeDocument(entry), api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(seen.length, 1)
+})
+
+test('withdraws the exact registered notice from its signed current claims and weak ETag', async () => {
+ const s = await setup()
+ const route = {...routeContext, jurisdiction: 'CA-BC', sector: 'health-care'}
+ const tenantDid = createHostedDidWeb(hostAuthorityDid, route.tenantId, {...route, version: 'v1'})
+ const actorDid = buildOrganizationEmployeeDidWeb({...s.input.verifiedContact, organizationDidWeb: tenantDid, role})
+ const practitionerRole = `PractitionerRole/${safe.resourceUuid}`
+ const custodyBinding = {kind: 'professional', role, authorIdentifier: `urn:uuid:${safe.resourceUuid}`,
+  actorDids: [actorDid], dcrClientIds: [s.profile.clientId]}
+ await s.vault.put(collections.profiles, {...s.profile, actorDid, profileDid: actorDid, providerDid: tenantDid,
+  routeContext: route, clinicalCreatorBinding: custodyBinding})
+ await s.vault.put(collections.enrollmentGrants, {...s.grant, employeeDid: actorDid, providerDid: tenantDid, routeContext: route})
+
+ const context = {profile: {profileId: 'synthetic-gateway'}, runtime: {runtimeId: 'synthetic-gateway', runtimeType: 'backend-service'}}
+ const recipientKey = s.profile.publicJwks.find(key => key.kty === 'OKP' && key.crv === 'ML-KEM-768')
+ assert.ok(recipientKey)
+ const gateway = new OrganizationRegistrationWallet({resolveRecipientJwk: async () => recipientKey})
+ await gateway.provisionCommunicationKeys(context, seed)
+ const keys = gateway.getPublicJwks(context)
+ const datasetName = humanDonationNotificationTopics(route.jurisdiction).find(topic => topic.label === 'Plasma').datasetName
+ const original = {
+  [PublicAlertOperationalClaim.DatasetName]: [datasetName],
+  [CommunicationRequestClaim.Identifier]: [`urn:uuid:${safe.wearableUuid}`],
+  [CommunicationRequestClaim.Requester]: [practitionerRole],
+  [CommunicationRequestClaim.InformationProvider]: [`Organization/${route.tenantId}`],
+  [CommunicationRequestClaim.Status]: ['active'],
+  [CommunicationRequestClaim.Note]: ['Plasma appointments available'],
+  [CommunicationRequestClaim.AuthoredOn]: ['2030-01-01T00:00:00.000Z'],
+  [CommunicationRequestClaim.OccurrencePeriodEnd]: ['2030-01-02T00:00:00.000Z'],
+  'CommunicationRequest.meta.versionId': ['zActiveNoticeRevision'],
+ }
+ const resource = {resourceType: 'CommunicationRequest', id: safe.wearableUuid, meta: {claims: original}}
+ const seen = []
+ let pending
+ const opened = await api.openRegisteredEmployeePublicNotifications({
+  ...s.options,
+  resolveGateway: () => ({
+   resolveRecipientJwk: async () => keys.encryption,
+   resolveGatewaySigningJwk: async () => keys.signing,
+   smartTokenVerification: {algorithm: 'ES384', resolveSigningJwk: async () => {throw new Error('unexpected SMART grant')}},
+  }),
+  fetchImpl: async (url, init) => {
+   const path = new URL(url).pathname
+   const {content: message} = await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'), {context})
+   assert.equal(message.iss, actorDid)
+   assert.equal(message.client_id, s.profile.clientId)
+   if (!path.endsWith('-response')) {
+    pending = {path, message}
+    seen.push(pending)
+    return Response.json({}, {status: 202})
+   }
+   assert.equal(message.thid, pending.message.thid)
+   const next = pending.path.endsWith('_search') ? resource : {...resource, meta: {claims: {
+    ...original, [CommunicationRequestClaim.Status]: ['revoked'], 'CommunicationRequest.meta.versionId': ['zWithdrawnNoticeRevision'],
+   }}}
+   const response = await gateway.packForRecipientWithContext({
+    iss: tenantDid, aud: actorDid, thid: message.thid, body: {data: [{resource: next, response: {status: '200'}}]},
+   }, actorDid, {context})
+   return Response.json({response})
+  },
+ }, {...s.input, idToken: 'synthetic-firebase-token'})
+ assert.deepEqual(await opened.listPublicNotifications(datasetName), [{
+  id: safe.wearableUuid, datasetName, subject: 'Plasma appointments available', status: 'active',
+  publishedAt: '2030-01-01T00:00:00.000Z', validUntil: '2030-01-02T00:00:00.000Z',
+ }])
+ assert.deepEqual(await opened.withdrawPublicNotification({id: safe.wearableUuid, datasetName}), {
+  id: safe.wearableUuid, status: 'revoked',
+ })
+ assert.equal(seen.length, 3)
+ const query = seen[1].message.body.data[0].resource.meta.claims
+ assert.deepEqual(query, {
+  [PublicAlertOperationalClaim.DatasetName]: datasetName, [CommunicationRequestClaim.Requester]: practitionerRole,
+  [CommunicationRequestClaim.Identifier]: `urn:uuid:${safe.wearableUuid}`,
+ })
+ const submitted = seen[2].message.body.data[0]
+ assert.deepEqual(submitted.request, {method: 'PUT', url: `CommunicationRequest/${safe.wearableUuid}`, ifMatch: 'W/"zActiveNoticeRevision"'})
+ assert.deepEqual(submitted.resource.meta.claims, {...original, [CommunicationRequestClaim.Status]: ['revoked']})
+})
+
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{
  const s=await setup(),resolve=need()
  const result=await resolve({vault:s.vault,sealer:s.sealer,collections,hostAuthorityDid,gatewayBaseUrl:safe.httpsBaseUrl,now},s.input)

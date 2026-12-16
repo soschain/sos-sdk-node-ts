@@ -26,6 +26,47 @@ test('discovers only provider-authorized care inbox subjects over the authentica
   assert.equal(requests,1)
 })
 
+test('passes only scoped public donation commands from the authenticated peer to its publisher provider', async () => {
+  const exchange = new PortalDemoExchange({store: new TransactionalMemoryVaultRepository()})
+  const bearer = 'fixture-service-token-at-least-32-characters'
+  const datasetName = 'ca-bc_health-care_public_blood-donation_plasmapheresis'
+  const command = {kind: 'list', datasetName}
+  const draft = {audience: {mode: 'public-dataset', datasetName}, subject: 'Plasma donations',
+    bodyMarkdown: 'Please check available appointments.', attachments: [], priority: 'routine', validUntil: '2030-01-02T15:00:00.000Z'}
+  const publish = {kind: 'publish', operationId: 'send-plasma-appeal', draft}
+  const withdraw = {kind: 'withdraw', datasetName, notificationId: 'notice-demo-01'}
+  const commands = []
+  const handle = createPortalDemoExchangeHandler({exchange, scope, bearer,
+    donationNoticeProvider: async input => {
+      assert.deepEqual(input.scope, scope)
+      assert.deepEqual(input.participant, professional)
+      commands.push(input.command)
+      return input.command.kind === 'list' ? {kind: 'list', notices: []}
+        : {kind: input.command.kind, notificationId: 'notice-demo-01'}
+    },
+  })
+  const client = new PortalDemoExchangeClient({baseUrl: 'http://localhost:4317', bearer,
+    fetchImpl: async (url, init) => handle(new Request(url, init)),
+  })
+  const dispatch = (payload, credential = bearer) => handle(new Request('http://localhost/api/internal/demo/exchange', {
+    method: 'POST', headers: {authorization: `Bearer ${credential}`},
+    body: JSON.stringify({operation: 'donationNotice', scope, participant: professional, command, ...payload}),
+  }))
+  assert.equal((await dispatch({}, 'bad')).status, 401)
+  assert.equal((await dispatch({scope: other})).status, 403)
+  assert.equal((await dispatch({subjectIdentifier: card.subjectIdentifier})).status, 400)
+  assert.equal((await dispatch({participant: {...professional, recipient: card.subjectIdentifier}})).status, 400)
+  assert.equal((await dispatch({command: {...command, recipient: card.subjectIdentifier}})).status, 400)
+  assert.equal((await dispatch({command: {...command, datasetName: 'ca-bc_animal-care_public_veterinary_dog_alert'}})).status, 400)
+  assert.equal((await dispatch({command: {...publish, draft: {...draft, audience: {...draft.audience, recipient: card.subjectIdentifier}}}})).status, 400)
+  assert.equal((await dispatch({command: {...withdraw, notificationId: '*'}})).status, 400)
+  assert.deepEqual(commands, [])
+  assert.deepEqual(await client.donationNotice(scope, professional, command), {kind: 'list', notices: []})
+  assert.deepEqual(await client.donationNotice(scope, professional, publish), {kind: 'publish', notificationId: 'notice-demo-01'})
+  assert.deepEqual(await client.donationNotice(scope, professional, withdraw), {kind: 'withdraw', notificationId: 'notice-demo-01'})
+  assert.deepEqual(commands, [command, publish, withdraw])
+})
+
 test('binds an emergency device grant to the exact patient through the authenticated peer exchange', async () => {
   const exchange = new PortalDemoExchange({store:new TransactionalMemoryVaultRepository()})
   const bearer = 'fixture-service-token-at-least-32-characters'

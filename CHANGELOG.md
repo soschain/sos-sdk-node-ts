@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Carry list, publish and withdraw commands for regional blood and plasma notices over the authenticated Demo peer exchange. The publisher provider receives the configured Demo scope and commands without personal recipients.
+
+- List exact registered public notice topics and withdraw a notice using its signed current claims and Gateway revision.
+
+- Bind registered public notification writes to the unlocked employee, home Gateway, and exact PractitionerRole. Verify the signed write result before confirming publication.
+
 ## 0.9.0 - 2026-12-16
 
 - Pin the verified registry release of SOS SDK Core for the FHIR chart-matching contract.
