@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry verified EHR launch evidence only in the signed encrypted patient-match envelope and preserve the provider's bound denial status.
+
 - Add a provider-bound `Patient/$match` transport for native FHIR, DIDComm plaintext, and registered encrypted messages.
 
 - Reopen printed human cards from a signed registered index when the printed
