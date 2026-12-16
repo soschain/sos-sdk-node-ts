@@ -23,6 +23,7 @@ import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type Pat
 import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import type {PortableProfessionalProvider} from './portable-professional-evidence.js'
+import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {own,text,pick,fingerprint,revision,profileFields,sessionFields,StoredProfileStateInvalidError} from './stored-profile-state.js'
 
@@ -128,7 +129,9 @@ export async function openRegisteredEmployeeResearchStudy(options:RegisteredEmpl
 function boundPractitionerRole(value: unknown, identity: Pick<RegisteredEmployeeDraftRequester,'actorDid'|'clientId'|'recordedRole'>) {
  try {
   const binding=own(value)
-  if(binding.kind!=='professional'||binding.role!==identity.recordedRole
+  const recordedOccupation=getHealthcareRoleByClaim(identity.recordedRole)
+  const boundOccupation=getHealthcareRoleByClaim(text(binding.role))
+  if(binding.kind!=='professional'||!recordedOccupation||boundOccupation?.claim!==recordedOccupation.claim
    ||!Array.isArray(binding.actorDids)||!binding.actorDids.includes(identity.actorDid)
    ||!Array.isArray(binding.dcrClientIds)||!binding.dcrClientIds.includes(identity.clientId))throw denied()
   return buildPractitionerRoleReferenceFromAssignmentIdentifier(text(binding.authorIdentifier))

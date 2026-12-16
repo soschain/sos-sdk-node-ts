@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs'
 import {decodeJwt} from 'jose'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import * as api from '../dist/index.js'
+import { getHealthcareRoleByClaim } from 'sos-data-utils-ts/healthcare-roles'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
@@ -81,9 +82,12 @@ test('opens study custody for a completed phone enrollment and denies a revoked 
 })
 test('binds public notification writes to the registered employee and refuses a changed PIN session', async () => {
  const s = await setup()
+ const occupation = getHealthcareRoleByClaim(role)
+ assert.ok(occupation)
+ const clinicalRole = `${occupation.codingSystem}|${occupation.code}`
  const practitionerRole = `PractitionerRole/${safe.resourceUuid}`
  await s.vault.put(collections.profiles, { ...s.profile, clinicalCreatorBinding: {
-  kind: 'professional', role, authorIdentifier: `urn:uuid:${safe.resourceUuid}`,
+  kind: 'professional', role: clinicalRole, authorIdentifier: `urn:uuid:${safe.resourceUuid}`,
   actorDids: [s.profile.actorDid], dcrClientIds: [s.profile.clientId],
  } })
  const context = { profile: { profileId: 'synthetic-publisher-gateway' }, runtime: { runtimeId: 'synthetic-publisher-gateway', runtimeType: 'backend-service' } }
