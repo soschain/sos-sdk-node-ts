@@ -211,3 +211,105 @@ test('cannot confirm the recipient invitation with the original professional cre
   assert.equal(requests,1)
  })
 })
+
+test('quotes and confirms member seats using the registered wallet with the exact gateway routes and Stripe Session', async () => {
+ const offerId = 'urn:cds:ES-MD:v1:health-care:product:org.schema:Offer:synthetic'
+ const sessionId = 'cs_test_member_seats'
+ const checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_member_seats'
+ const quoteClaims = {
+  'org.schema.Offer.identifier': offerId,
+  'org.schema.Offer.eligibleQuantity.value': 2,
+  'org.schema.Offer.price': '0.00',
+  'org.schema.Offer.priceCurrency': 'EUR',
+  'org.schema.Offer.acceptedPaymentMethod': 'Stripe',
+  'org.schema.Offer.checkoutPageURLTemplate': checkoutUrl,
+ }
+ const orderClaims = {
+  'org.schema.Order.acceptedOffer.identifier': offerId,
+  'org.schema.Order.paymentMethod': 'Stripe',
+  'org.schema.Order.partOfInvoice': sessionId,
+ }
+ const paths = []
+ let thread
+ let quoteDestination = checkoutUrl
+ let confirmedSession = sessionId
+ await serve(async (request, response) => {
+  assert.equal(request.headers['content-type'], 'application/x-www-form-urlencoded')
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  const message = JSON.parse(new URLSearchParams(Buffer.concat(chunks).toString()).get('request'))
+  paths.push(request.url)
+  assert.equal(message.client_id, 'registered-wallet-client')
+  if (!request.url.endsWith('-response')) {
+   thread = message.thid
+   const values = message.body.data[0].resource.meta.claims
+   if (request.url.endsWith('Offer/_create')) {
+    assert.equal(values['Organization.identifier.value'], safe.resourceUuid)
+    assert.equal(values['Offer.eligibleQuantity.value'], 2)
+   } else {
+    assert.equal(values['Order.acceptedOffer.identifier'], offerId)
+    assert.equal(values['Order.paymentMethod'], 'Stripe')
+    assert.equal(values['Order.partOfInvoice'], sessionId)
+   }
+   response.writeHead(202, { 'Content-Type': 'application/json' })
+   response.end('{}')
+   return
+  }
+  assert.equal(message.thid, thread)
+  const quoting = request.url.endsWith('Offer/_create-response')
+  const row = quoting ? {
+   type: 'Individual-license-offer-v1.0',
+   resource: { meta: { claims: { ...quoteClaims, 'org.schema.Offer.checkoutPageURLTemplate': quoteDestination } } },
+   response: { status: '201' },
+  } : {
+   type: 'Family-order-response-v1.0',
+   resource: {
+    resourceType: 'Bundle',
+    entry: [{ resource: { resourceType: 'Invoice' } }],
+    meta: { claims: { ...orderClaims, 'org.schema.Order.partOfInvoice': confirmedSession } },
+   },
+   response: { status: '201' },
+  }
+  const reply = { iss: recipientDid, aud: issuerDid, thid: thread, body: { data: [row] } }
+  response.writeHead(200, { 'Content-Type': 'application/x-www-form-urlencoded' })
+  response.end(new URLSearchParams({ response: JSON.stringify(reply) }).toString())
+ }, async baseUrl => {
+  const client = new IndividualRegistrationClient({
+   ...options(baseUrl),
+   transportProfile: 'registered-didcomm-encrypted',
+   clientId: 'registered-wallet-client',
+   secureTransportAdapter: {
+    gatewayDid: recipientDid,
+    pack: async message => JSON.stringify(message),
+    unpackVerified: async result => JSON.parse(result),
+   },
+  })
+  const quote = await client.requestIndividualMemberSeatOffer({ organizationId: safe.resourceUuid, quantity: 2 }, quick)
+  assert.equal(quote.offerId, offerId)
+  assert.equal(quote.checkoutUrl, checkoutUrl)
+  assert.equal(quote.quantity, 2)
+  const order = await client.confirmIndividualMemberSeatOrder({ offerId, checkoutSessionId: sessionId }, quick)
+  assert.equal(order.offerId, offerId)
+  assert.equal(order.receipt.claims['org.schema.Order.partOfInvoice'], sessionId)
+  const prefix = `/${route.tenantId}/cds-ES-MD/v1/health-care/individual/org.schema`
+  assert.deepEqual(paths, [
+   `${prefix}/Offer/_create`, `${prefix}/Offer/_create-response`,
+   `${prefix}/Order/_batch`, `${prefix}/Order/_batch-response`,
+  ])
+  quoteDestination = 'https://checkout.stripe.com.example.test/pay'
+  await assert.rejects(client.requestIndividualMemberSeatOffer({ organizationId: safe.resourceUuid, quantity: 2 }, quick), /member_seat_offer_invalid/)
+  confirmedSession = 'cs_test_different_session'
+  await assert.rejects(client.confirmIndividualMemberSeatOrder({ offerId, checkoutSessionId: sessionId }, quick), /member_seat_order_invalid/)
+ })
+})
+
+test('does not send member-seat mutations over OIDC bootstrap transport', async () => {
+ let requests = 0
+ const client = new IndividualRegistrationClient({
+  ...options('https://gateway.example.test'),
+  fetchImpl: async () => { requests++; throw new Error('unexpected network request') },
+ })
+ await assert.rejects(client.requestIndividualMemberSeatOffer({ organizationId: safe.resourceUuid, quantity: 2 }), /member_seat_registered_transport_required/)
+ await assert.rejects(client.confirmIndividualMemberSeatOrder({ offerId: 'synthetic', checkoutSessionId: 'cs_test_member_seats' }), /member_seat_registered_transport_required/)
+ assert.equal(requests, 0)
+})

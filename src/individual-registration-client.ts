@@ -7,7 +7,7 @@ import {readIndividualOrganizationBootstrapReceipt,type IndividualOrganizationBo
 import {GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
 import {type PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import {normalizeActorContact,normalizeUuid,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
-import {SchemaOrgOrganizationClaim as Organization} from 'antifraud-data-utils-ts/schema-org-claims'
+import {SchemaOrgOfferClaim as Offer, SchemaOrgOrderClaim as Order, SchemaOrgOrganizationClaim as Organization} from 'antifraud-data-utils-ts/schema-org-claims'
 
 type BaseOptions=Readonly<{
  baseUrl:string;bearerToken:string;ctx:RouteContext;issuerDid:string;recipientDid:string
@@ -157,6 +157,79 @@ export class IndividualRegistrationClient{
   if(!assignmentIdentifier||record(assignment.resource)?.id!==assignmentIdentifier||claim(assignment,'org.hl7.fhir.api.RelatedPerson.patient')!==subject.canonicalSubjectIdentifier)throw new Error('individual_registration_controller_subject_binding_invalid')
   return {...order,activationCode,controllerAssignmentIdentifier:assignmentIdentifier,canonicalSubjectIdentifier:subject.canonicalSubjectIdentifier}
  }
+ /** Requests additional member capacity for an individual organization through its registered controller. */
+ async requestIndividualMemberSeatOffer(
+  input: Readonly<{ organizationId: string; quantity: number }>,
+  pollOptions?: PollOptions,
+ ) {
+  this.requireMemberSeatTransport()
+  const organizationId = text(input.organizationId)
+  if (!organizationId || !normalizeUuid(organizationId) || !Number.isInteger(input.quantity)
+   || input.quantity < 1 || input.quantity > 100) {
+   throw new TypeError('individual_member_seat_offer_input_invalid')
+  }
+
+  const offer = await this.exchange('Offer', '_create', this.message('Individual-member-seat-offer-request-v1.0', {
+   '@context': 'org.schema',
+   'Organization.identifier.value': organizationId,
+   'Offer.eligibleQuantity.value': input.quantity,
+  }), pollOptions)
+  const rows = entries(offer.poll.body)
+  const row = rows[0]
+  if (rows.length !== 1 || !row || row.type !== GatewayResponseEntryTypes.IndividualLicenseOffer
+   || record(row.response)?.status !== '201') {
+   throw new Error('individual_member_seat_offer_invalid')
+  }
+  const offerId = text(claim(row, Offer.Identifier))
+  const rawUrl = text(claim(row, Offer.CheckoutPageUrlTemplate))
+  const checkoutUrl = rawUrl && URL.canParse(rawUrl) ? new URL(rawUrl) : undefined
+  if (!offerId || !checkoutUrl || checkoutUrl.origin !== 'https://checkout.stripe.com'
+   || checkoutUrl.username || checkoutUrl.password
+   || String(claim(row, Offer.EligibleQuantityValue)) !== String(input.quantity)
+   || !/^0(?:\.0+)?$/u.test(String(claim(row, Offer.Price)))
+   || claim(row, Offer.PriceCurrency) !== 'EUR' || claim(row, Offer.AcceptedPaymentMethod) !== 'Stripe') {
+   throw new Error('individual_member_seat_offer_invalid')
+  }
+  return { offerId, checkoutUrl: checkoutUrl.href, quantity: input.quantity, result: offer }
+ }
+
+ /** Submits the returned sandbox Session for verification by the Gateway and reads the authoritative receipt. */
+ async confirmIndividualMemberSeatOrder(
+  input: Readonly<{ offerId: string; checkoutSessionId: string }>,
+  pollOptions?: PollOptions,
+ ) {
+  this.requireMemberSeatTransport()
+  const offerId = text(input.offerId)
+  const sessionId = text(input.checkoutSessionId)
+  if (!offerId || !sessionId || !/^cs_test_[a-zA-Z0-9_]{1,200}$/u.test(sessionId)) {
+   throw new TypeError('individual_member_seat_order_input_invalid')
+  }
+
+  const order = await this.exchange('Order', '_batch', this.message('Family-order-request-v1.0', {
+   '@context': 'org.schema',
+   'Order.acceptedOffer.identifier': offerId,
+   'Order.paymentMethod': 'Stripe',
+   'Order.partOfInvoice': sessionId,
+  }), pollOptions)
+  const rows = entries(order.poll.body)
+  const row = rows[0]
+  const resource = record(row?.resource)
+  if (rows.length !== 1 || !row || row.type !== GatewayResponseEntryTypes.FamilyOrder
+   || record(row.response)?.status !== '201' || resource?.resourceType !== 'Bundle'
+   || !Array.isArray(resource.entry) || !resource.entry.some(item => record(record(item)?.resource)?.resourceType === 'Invoice')
+   || claim(row, Order.AcceptedOfferIdentifier) !== offerId
+   || claim(row, Order.PartOfInvoice) !== sessionId || claim(row, Order.PaymentMethod) !== 'Stripe') {
+   throw new Error('individual_member_seat_order_invalid')
+  }
+  return { offerId, receipt: { claims: claims(row), resource }, result: order }
+ }
+
+ private requireMemberSeatTransport(): void {
+  if (this.options.transportProfile !== 'registered-didcomm-encrypted') {
+   throw new TypeError('individual_member_seat_registered_transport_required')
+  }
+ }
+
  private message(type:string,values:Readonly<Record<string,unknown>>):Row{
   return {jti:randomUUID(),thid:randomUUID(),iss:this.options.issuerDid,aud:this.options.recipientDid,...(this.options.transportProfile==='registered-didcomm-encrypted'?{client_id:this.options.clientId}:{}),type:'application/didcomm-plain+json',body:{data:[{type,resource:{meta:{claims:structuredClone(values)}}}]}}
  }
