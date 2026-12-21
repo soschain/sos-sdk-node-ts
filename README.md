@@ -1,5 +1,7 @@
 # sos-sdk-node-ts
 
+See the [shared SOSChain glossary](https://github.com/soschain/sos-data-utils-ts/blob/770c3bbf009a9b1813f803a755787346294ff85f/docs/GLOSSARY.md) for platform and security terms.
+
 Organization clinical document SHC issuance, verification and separate
 post-quantum companion proofs are documented in
 [`docs/CLINICAL_DOCUMENT_HEALTH_CARDS.md`](docs/CLINICAL_DOCUMENT_HEALTH_CARDS.md).
