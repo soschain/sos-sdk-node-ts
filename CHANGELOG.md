@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Request individual member-seat Offers and confirm their Stripe sandbox Checkout Sessions through the registered controller transport. Validate the Checkout destination and the Gateway receipt.
+
 ## 0.10.0 - 2026-12-16
 
 - Carry list, publish and withdraw commands for regional blood and plasma notices over the authenticated Demo peer exchange. The publisher provider receives the configured Demo scope and commands without personal recipients.
