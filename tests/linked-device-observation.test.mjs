@@ -44,6 +44,44 @@ test('searches by date and coded type and verifies the returned searchset', asyn
   assert.deepEqual(await source.search(access), payload)
 })
 
+test('opens a protected index reference through the exact discovered FHIR service', async () => {
+  const subjectDid = 'did:web:index.example:individual:example'
+  const fhirBaseUrl = 'https://measurement.example/fhir/r4'
+  const url = fhirBaseUrl + '/Observation?patient=Patient%2Flocal-animal&device=Device%2Flocal-collar'
+  const document = {
+    resourceType: 'DocumentReference', status: 'current', subject: { reference: subjectDid },
+    content: [{ attachment: { contentType: 'application/fhir+json', url } }],
+  }
+  const access = { accessToken: 'synthetic-grant', subjectDid, document, from: '2026-12-19T13:00:00Z',
+    until: '2026-12-19T14:00:00Z', codes: [{ system: 'http://loinc.org', code: '8867-4' }] }
+  const requests = []
+  const source = new LinkedDeviceObservationSource({ fhirBaseUrl, fetch: async (target, options) => {
+    requests.push({ target, options })
+    return Response.json({ resourceType: 'Bundle', type: 'searchset', total: 0 })
+  } })
+  assert.equal((await source.searchFromIndexReference(access)).total, 0)
+  assert.equal(requests[0].target.pathname, '/fhir/r4/Observation')
+  assert.equal(requests[0].target.searchParams.get('patient'), 'Patient/local-animal')
+  assert.equal(requests[0].target.searchParams.get('device'), 'Device/local-collar')
+  assert.equal(requests[0].options.headers.authorization, 'Bearer synthetic-grant')
+  const invalidHref = [
+    url.replace('measurement.example', 'foreign.example'),
+    url.replace('/fhir/r4/Observation', '/different/Observation'),
+    url + '&patient=Patient/another',
+    url + '&code=not-approved',
+    url + '#fragment',
+    url.replace('Device%2Flocal-collar', 'Device%2F..'),
+  ]
+  for (const bad of [
+    { ...document, status: 'superseded' },
+    { ...document, subject: { reference: subjectDid + ':foreign' } },
+    ...invalidHref.map(href => ({ ...document, content: [{ attachment: { contentType: 'application/fhir+json', url: href } }] })),
+  ]) {
+    await assert.rejects(source.searchFromIndexReference({ ...access, document: bad }), /linked_device_observation_index_reference_invalid/u)
+  }
+  assert.equal(requests.length, 1)
+})
+
 test('reads one bound Observation and rechecks access with the custodian', async t => {
   const requestLog = []
   const access = { accessToken: 'synthetic-grant', observationId: 'measurement-1', patientId: 'synthetic-patient', deviceId: 'synthetic-device' }

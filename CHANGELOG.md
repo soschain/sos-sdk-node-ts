@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resolve provider-local patient and device bindings from an already authorized, current index DocumentReference before a linked-device FHIR search. Require the exact registered FHIR Observation endpoint and rebuild the query from the caller’s filters.
+
 - Search a linked device’s FHIR R4 Observations by interval and coded measurement type. Verify that every matched entry in the returned searchset respects the filters and patient/device binding.
 
 - Read a specific linked-device FHIR R4 Observation from a verified custodian. Check the returned resource ID and provider-local patient and device references, with bounded response and fresh authorization checks on every request.
