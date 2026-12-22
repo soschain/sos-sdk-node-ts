@@ -15,6 +15,11 @@ type LinkedDeviceObservationSearch = LinkedDeviceBinding & Readonly<{
   codes: readonly Readonly<{ system: string; code: string }>[];
 }>;
 
+type LinkedDeviceObservationIndexSearch = Omit<LinkedDeviceObservationSearch, 'patientId' | 'deviceId'> & Readonly<{
+  subjectDid: string;
+  document: FhirResource;
+}>;
+
 const invalidResponse = 'linked_device_observation_response_invalid';
 const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/u;
 
@@ -61,6 +66,35 @@ export class LinkedDeviceObservationSource {
     const value = this.boundObservation(await this.get(new URL(`Observation/${input.observationId}`, this.#base), input), input);
     if (value.id !== input.observationId) throw new TypeError(invalidResponse);
     return value;
+  }
+
+  /** Opens a current reference already authorized by the index. The trusted
+   * service selected by the caller supplies the origin, while the reference
+   * supplies only the provider-local patient and device bindings. */
+  async searchFromIndexReference(input: LinkedDeviceObservationIndexSearch): Promise<FhirBundle> {
+    const { document, subjectDid, accessToken, from, until, codes } = input;
+    const invalid = 'linked_device_observation_index_reference_invalid';
+    const subject = linkedDeviceRecord(document.subject)?.reference;
+    const attachment = Array.isArray(document.content) && document.content.length === 1
+      ? linkedDeviceRecord(linkedDeviceRecord(document.content[0])?.attachment) : undefined;
+    if (document.resourceType !== 'DocumentReference' || document.status !== 'current'
+      || !/^did:web:[^\s*]{1,1015}$/u.test(subjectDid) || subject !== subjectDid
+      || attachment?.contentType !== 'application/fhir+json' || attachment.data !== undefined
+      || typeof attachment.url !== 'string' || attachment.url.length > 2048) {
+      throw new TypeError(invalid);
+    }
+    const locator = URL.parse(attachment.url);
+    const endpoint = new URL('Observation', this.#base);
+    if (!locator || locator.origin !== endpoint.origin || locator.pathname !== endpoint.pathname
+      || locator.username || locator.password || locator.hash || locator.searchParams.size !== 2) {
+      throw new TypeError(invalid);
+    }
+    const patient = locator.searchParams.get('patient');
+    const device = locator.searchParams.get('device');
+    const patientId = patient?.startsWith('Patient/') ? patient.slice('Patient/'.length) : undefined;
+    const deviceId = device?.startsWith('Device/') ? device.slice('Device/'.length) : undefined;
+    if (!linkedDeviceFhirId(patientId) || !linkedDeviceFhirId(deviceId)) throw new TypeError(invalid);
+    return this.search({ accessToken, patientId, deviceId, from, until, codes });
   }
 
   async search(input: LinkedDeviceObservationSearch): Promise<FhirBundle> {
