@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { verifyPinnedJwt } from 'antifraud-data-utils-ts/clearing-house'
 import { CryptographyService, type PublicJwk } from 'antifraud-data-utils-ts/cryptography'
-import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes, ResourceTypesFhirR4 } from 'fhir-data-utils-ts'
+import { CommunicationCategoryCodes, CommunicationClaim, FhirCodeSystems, HealthcareConsentPurposes, materializeClaimsFirstResourceToFhirR5, ResourceTypesFhirR4, type FhirResource } from 'fhir-data-utils-ts'
 import { buildFhirParametersResourceFromSearchParams } from 'fhir-data-utils-ts/fhir-parameters'
 import { ResearchStudyClaim } from 'fhir-data-utils-ts/research-study-r5'
 import { buildProfessionalIdentityVpPayload } from 'sos-data-utils-ts/professional-smart'
@@ -14,7 +14,10 @@ import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gatew
 import { buildResearchStudyProfessionalSmartRequest } from 'sos-sdk-core-ts/research-study'
 import { createIncidentDeviceClient } from 'sos-sdk-core-ts/incident-device-client'
 import type { RegisteredSmartTokenAlgorithm } from './registered-did-keys.js'
-import { RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
+import { buildIndividualSummaryRequestCommunication } from 'sos-sdk-core-ts/individual-summary-request'
+import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
+import { GatewayResponseEntryTypes, GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
+import { gatewayResponseEntries, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 import type { openServerProfileCustodyKeys } from './server-profile-custody-keys.js'
 
 type Custody = Awaited<ReturnType<typeof openServerProfileCustodyKeys>>
@@ -170,6 +173,72 @@ export class RegisteredResearchStudyClient {
       || typeof expiresAt !== 'number' || typeof consentExpiresAt !== 'string'
       || !(Date.parse(consentExpiresAt) >= expiresAt * 1000)) throw invalidPatientDeviceGrant()
     return { accessToken: token, subjectDid: grantReference, scope: grantScope, expiresAt, emergencyConsentId, authorizationId }
+  }
+
+  /** Read only references assigned to the devices section under the held grant. */
+  async readPatientEmergencyMonitoringReferences(grant: Readonly<{
+    subjectDid: string; accessToken: string; authorizationId: string
+  }>, pollOptions?: PollOptions): Promise<FhirResource[]> {
+    const { subjectDid, accessToken, authorizationId } = grant
+    const { actorDid, clientId, providerDid, ctx } = this.options
+    if (![DataspaceSectors.HealthCare, DataspaceSectors.AnimalCare].some(sector => sector === ctx.sector)
+      || !this.isIndexedPatient(subjectDid) || !authorizationId) throw invalidPatientDeviceGrant()
+    const { algorithm, resolveSigningJwk } = this.options.smartTokenVerification
+    const key = await resolveSigningJwk(providerDid)
+    if (!('alg' in key) || key.alg !== algorithm) throw invalidPatientDeviceGrant()
+    const now = this.now()
+    const claims = await verifyPinnedJwt(accessToken, { keys: [key] }, providerDid, now, { audience: providerDid, cryptography })
+    if (claims.aud !== providerDid || claims.sub !== actorDid || claims.client_id !== clientId
+      || claims.scope !== buildScopeSmartCompositionAccess({ subjectDid, sections: ['*'] })
+      || claims.purpose !== HealthcareConsentPurposes.EmergencyTreatment || claims.emergency !== true
+      || claims.ledger_verified !== true || claims.break_glass_authorization_id !== authorizationId
+      || typeof claims.exp !== 'number' || claims.exp <= now) throw invalidPatientDeviceGrant()
+
+    const section = HealthcareCoreSections.MedicalDevices
+    const request = buildIndividualSummaryRequestCommunication({
+      subjectId: subjectDid, requesterId: actorDid, recipient: providerDid, thid: randomUUID(), sections: [section.attributeValue],
+    })
+    const path = buildTenantResourceActionPath({
+      ...ctx, version: 'v1', section: GatewayRouteSections.Individual, format: GatewayRouteFormats.FhirApi,
+      resourceType: ResourceTypesFhirR4.Communication, action: '_batch',
+    })
+    const { poll } = await this.transport.exchange(path, {
+      ...request, type: 'application/didcomm-plain+json', iss: actorDid, aud: providerDid, client_id: clientId, jti: randomUUID(),
+    }, providerDid, pollOptions, accessToken)
+    const [entry, extra] = gatewayResponseEntries(poll.body)
+    const summary = object(entry?.resource)
+    if (extra || entry?.type !== GatewayResponseEntryTypes.BundleSummary
+      || summary?.resourceType !== ResourceTypesFhirR4.Bundle || summary.type !== 'document'
+      || !Array.isArray(summary.entry)) throw invalidPatientDeviceGrant()
+    const composition = object(object(summary.entry[0])?.resource)
+    if (composition?.resourceType !== ResourceTypesFhirR4.Composition || object(composition.subject)?.reference !== subjectDid
+      || !Array.isArray(composition.section)) throw invalidPatientDeviceGrant()
+    const references = new Set<string>()
+    for (const rawSection of composition.section) {
+      const row = object(rawSection)
+      const codings = object(row?.code)?.coding
+      if (!Array.isArray(codings) || !Array.isArray(row?.entry)
+        || !codings.some(item => object(item)?.system === section.system && object(item)?.code === section.code)) continue
+      for (const item of row.entry) {
+        const reference = object(item)?.reference
+        if (typeof reference === 'string') references.add(reference)
+      }
+    }
+    const result = []
+    const ids = new Set<string>()
+    for (const rawEntry of summary.entry.slice(1)) {
+      const row = object(rawEntry)
+      const resource = object(row?.resource)
+      const id = resource?.id
+      if (resource?.resourceType !== ResourceTypesFhirR4.DocumentReference || typeof id !== 'string'
+        || !(references.has(`DocumentReference/${id}`) || typeof row?.fullUrl === 'string' && references.has(row.fullUrl))) continue
+      if (ids.has(id)) throw invalidPatientDeviceGrant()
+      ids.add(id)
+      const document = materializeClaimsFirstResourceToFhirR5(resource)
+      if (object(document.subject)?.reference !== subjectDid) throw invalidPatientDeviceGrant()
+      if (document.status === 'current') result.push(document)
+    }
+    return result
   }
 
   private isIndexedPatient(subjectDid: string) {

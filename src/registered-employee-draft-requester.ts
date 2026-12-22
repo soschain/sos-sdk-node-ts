@@ -332,6 +332,12 @@ export async function openRegisteredEmployeePatientDeviceAccess(
    check(()=>client.requestClinicalPatientDeviceAccess(subjectDid,operation,pollOptions)),
   requestEmergencyRead: (request:PatientDeviceEmergencyRequest,pollOptions?:PollOptions) =>
    check(()=>client.requestPatientDeviceEmergencyAccess(subjectDid,request,pollOptions)),
+  readEmergencyMonitoringReferences: (
+   grant: Parameters<typeof client.readPatientEmergencyMonitoringReferences>[0], pollOptions?: PollOptions,
+  ) => check(() => {
+   if (!printedCard && grant.subjectDid !== subjectDid) throw denied()
+   return client.readPatientEmergencyMonitoringReferences(grant, pollOptions)
+  }),
   requestObservationAccess: (deviceReference:string,pollOptions?:PollOptions) =>
    check(()=>client.requestPatientDeviceObservationAccess(subjectDid,deviceReference,pollOptions)),
   requestObservationWithdrawal: (deviceReference:string,pollOptions?:PollOptions) =>

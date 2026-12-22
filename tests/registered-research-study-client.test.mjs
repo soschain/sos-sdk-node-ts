@@ -7,7 +7,8 @@ import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fi
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
-import {CommunicationCategoryCodes,CommunicationClaim,FhirCodeSystems,HealthcareConsentPurposes,ResourceTypesFhirR4} from 'fhir-data-utils-ts'
+import {GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
+import {CommunicationCategoryCodes,CommunicationClaim,DocumentReferenceClaim,FhirCodeSystems,HealthcareConsentPurposes,ResourceTypesFhirR4} from 'fhir-data-utils-ts'
 import {OrganizationRegistrationWallet} from '../dist/organization-registration-wallet.js'
 import {createVerifiedGatewaySecureAdapter} from '../dist/registered-gateway-transport.js'
 import {openServerProfileCustodyKeys} from '../dist/server-profile-custody-keys.js'
@@ -56,6 +57,15 @@ test('signs a registered employee presentation and rejects a token for another s
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
  const incidentReads=[]
+ const monitoringRequests=[]
+ let revokedMonitoring=false
+ const includedReference={
+  resourceType:'DocumentReference',id:safe.resourceUuid,meta:{claims:{
+   [DocumentReferenceClaim.Subject]:patientDid,[DocumentReferenceClaim.Status]:'current',
+   [DocumentReferenceClaim.ContentType]:'application/fhir+json',[DocumentReferenceClaim.Location]:safe.httpsBaseUrl,
+  }},
+ }
+
  const options={
   baseUrl:'https://example.invalid',ctx,actorDid,clientId,providerDid,role:HealthcareActorRoles.Dentist,bearerToken:'verified-oidc-token',
   signClientAssertion:memberCustody.signClientAssertion,signIdentityPresentationJws:memberCustody.signIdentityPresentationJws,
@@ -68,6 +78,24 @@ test('signs a registered employee presentation and rejects a token for another s
     return new Response(null,{status:204})
    }
    const message=(await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'),{context:gatewayContext})).content
+   if(path.endsWith('/Communication/_batch')||path.endsWith('/Communication/_batch-response')){
+    monitoringRequests.push({path,authorization:new Headers(init.headers).get('authorization'),message})
+    if(revokedMonitoring)return new Response('revoked',{status:403})
+    if(message.body)return new Response('{}',{status:202})
+    const unlinked={...includedReference,id:safe.wearableUuid}
+    const summary={resourceType:'Bundle',type:'document',entry:[
+     {resource:{resourceType:'Composition',subject:{reference:patientDid},section:[{
+      code:{coding:[{system:FhirCodeSystems.Loinc,code:HealthcareCoreSections.MedicalDevices.code}]},
+      entry:[{reference:`DocumentReference/${includedReference.id}`}],
+     }]}},
+     {resource:includedReference},{resource:unlinked},
+    ]}
+    const response=await gateway.packForRecipientWithContext({
+     thid:message.thid,iss:providerDid,aud:actorDid,
+     body:{data:[{type:GatewayResponseEntryTypes.BundleSummary,resource:summary}]},
+    },actorDid,{context:gatewayContext})
+    return Response.json({response})
+   }
    if(path.includes('/_search')){
     if(message.body){directoryRequests.push({path,body:message.body});return new Response('{}',{status:202})}
     const response=await gateway.packForRecipientWithContext({thid:message.thid,iss:providerDid,aud:actorDid,body:{data:[]}},actorDid,{context:gatewayContext})
@@ -175,6 +203,24 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.equal(packets.at(-1).body.scope,`organization/Composition.rs?${new URLSearchParams({subject:patientDid,section:'*'})}`)
  assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.EmergencyTreatment)
  assert.deepEqual(packets.at(-1).body.break_glass,emergency)
+
+ const monitoring=await responder.readPatientEmergencyMonitoringReferences(emergencyGrant)
+ assert.deepEqual(monitoring.map(({id,subject,content})=>[id,subject.reference,content[0].attachment.url]),
+  [[includedReference.id,patientDid,safe.httpsBaseUrl]])
+ assert.equal(monitoringRequests.length,2)
+ assert.equal(monitoringRequests[0].path,`/${incidentContext.tenantId}/cds-${incidentContext.jurisdiction}/v1/health-care/individual/org.hl7.fhir.api/Communication/_batch`)
+ assert.ok(monitoringRequests.every(({authorization})=>authorization===`Bearer ${emergencyGrant.accessToken}`))
+ const summaryClaims=monitoringRequests[0].message.body.data[0].resource.meta.claims
+ const filters=JSON.parse(Buffer.from(summaryClaims[CommunicationClaim.ContentAttachmentData],'base64').toString('utf8'))
+ assert.ok(filters.parameter.some(parameter=>parameter.name==='section'
+  && JSON.stringify(parameter).includes(HealthcareCoreSections.MedicalDevices.code)))
+ revokedMonitoring=true
+ await assert.rejects(responder.readPatientEmergencyMonitoringReferences(emergencyGrant),/403/u)
+ revokedMonitoring=false
+ const attemptedMonitoringRequests=monitoringRequests.length
+ await assert.rejects(responder.readPatientEmergencyMonitoringReferences({...emergencyGrant,subjectDid:patientDid+'-other'}))
+ assert.equal(monitoringRequests.length,attemptedMonitoringRequests)
+
  const printedEmergency=await responder.requestPatientDeviceEmergencyAccess(cardDid,emergency)
  assert.equal(printedEmergency.subjectDid,patientDid)
  assert.equal(printedEmergency.scope,emergencyGrant.scope)
