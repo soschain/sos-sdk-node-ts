@@ -5,6 +5,45 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { LinkedDeviceObservationSource } from '../dist/index.js'
 
+test('searches by date and coded type and verifies the returned searchset', async t => {
+  const coding = [{ system: 'http://loinc.org', code: '8867-4' }]
+  const observation = {
+    resourceType: 'Observation', id: 'measurement-1', status: 'final', code: { coding },
+    subject: { reference: 'Patient/synthetic-patient' }, device: { reference: 'Device/synthetic-device' },
+    effectiveDateTime: '2026-12-19T13:03:00Z',
+  }
+  let payload = { resourceType: 'Bundle', type: 'searchset', total: 1, entry: [{ resource: observation, search: { mode: 'match' } }] }
+  let query
+  const server = createServer((request, response) => {
+    query = new URL(request.url, 'http://127.0.0.1')
+    assert.equal(request.headers.authorization, 'Bearer synthetic-grant')
+    response.writeHead(200, { 'content-type': 'application/fhir+json' }).end(JSON.stringify(payload))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const source = new LinkedDeviceObservationSource({ fhirBaseUrl: `http://127.0.0.1:${server.address().port}/fhir` })
+  const access = { accessToken: 'synthetic-grant', patientId: 'synthetic-patient', deviceId: 'synthetic-device',
+    from: '2026-12-19T13:00:00Z', until: '2026-12-19T14:00:00Z',
+    codes: [...coding, { system: 'http://loinc.org', code: '8310-5' }] }
+  assert.deepEqual(await source.search(access), payload)
+  assert.equal(query.pathname, '/fhir/Observation')
+  assert.equal(query.searchParams.get('patient'), 'Patient/synthetic-patient')
+  assert.equal(query.searchParams.get('device'), 'Device/synthetic-device')
+  assert.deepEqual(query.searchParams.getAll('date'), ['ge2026-12-19T13:00:00Z', 'lt2026-12-19T14:00:00Z'])
+  assert.equal(query.searchParams.get('code'), 'http://loinc.org|8867-4,http://loinc.org|8310-5')
+  for (const change of [
+    { effectiveDateTime: access.until }, { code: { coding: [{ ...coding[0], code: 'wrong' }] } },
+    { subject: { reference: 'Patient/other-patient' } }, { device: { reference: 'Device/other-device' } },
+  ]) {
+    payload = { ...payload, entry: [{ resource: { ...observation, ...change } }] }
+    await assert.rejects(source.search(access), /linked_device_observation_response_invalid/u)
+  }
+  payload = { resourceType: 'Bundle', type: 'collection', total: 0 }
+  await assert.rejects(source.search(access), /linked_device_observation_response_invalid/u)
+  payload = { ...payload, type: 'searchset' }
+  assert.deepEqual(await source.search(access), payload)
+})
+
 test('reads one bound Observation and rechecks access with the custodian', async t => {
   const requestLog = []
   const access = { accessToken: 'synthetic-grant', observationId: 'measurement-1', patientId: 'synthetic-patient', deviceId: 'synthetic-device' }
