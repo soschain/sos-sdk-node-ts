@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read a specific linked-device FHIR R4 Observation from a verified custodian. Check the returned resource ID and provider-local patient and device references, with bounded response and fresh authorization checks on every request.
+
 - Request individual member-seat Offers and confirm their Stripe sandbox Checkout Sessions through the registered controller transport. Validate the Checkout destination and the Gateway receipt.
 
 ## 0.10.0 - 2026-12-16
