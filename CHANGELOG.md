@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish the initial emergency callback Communication for the active assignee of a registered Task. Recheck the Task after resolving the recipient and require a successful Gateway receipt.
+
 ## 0.11.0 - 2026-12-23
 
 - Preserve the current clinical card selection after an unchanged authoritative directory refresh. Clear the selected grant when an assignment changes or the SMART token is no longer valid.

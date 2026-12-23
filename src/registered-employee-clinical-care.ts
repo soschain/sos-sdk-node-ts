@@ -3,7 +3,14 @@ import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import type {ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
-import {TaskClaim} from 'fhir-data-utils-ts/claims'
+import {CommunicationClaim,TaskClaim} from 'fhir-data-utils-ts/claims'
+import {CommunicationCategoryCodes,canonicalClinicalSubjectReference} from 'fhir-data-utils-ts'
+import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
+import {
+ PORTAL_RTC_CALL_CONTENT_TYPE,PortalRtcCallState,normalizePortalRtcCallEvent,
+ type PortalRtcCallEvent,type PortalRtcCallMedia,
+} from 'sos-data-utils-ts/portal-rtc-call'
+import {createCommMsgExtendedDraft} from 'sos-sdk-core-ts/communication-message-draft'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
@@ -11,7 +18,7 @@ import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import {buildTenantResourceActionPath} from 'sos-sdk-core-ts/gateway-routing'
 import {extractBundleSearchResources,summarizeBundleResponse} from 'sos-sdk-core-ts/gateway-response-reader'
-import {readEmergencyTriageTask,transitionEmergencyTriageTask,type EmergencyTriageAction} from 'sos-sdk-core-ts/care-emergency-alert-orchestration'
+import {prepareEmergencyResponderCallback,readEmergencyTriageTask,transitionEmergencyTriageTask,type EmergencyTriageAction} from 'sos-sdk-core-ts/care-emergency-alert-orchestration'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import {resolveRegisteredEmployeeDraftRequester,RegisteredEmployeeDraftRequesterDeniedError} from './registered-employee-draft-requester.js'
@@ -39,6 +46,16 @@ export type RegisteredEmployeeClinicalCareOptions=Readonly<{
 }>
 export type RegisteredEmployeeClinicalTask=Readonly<{entry:FlatClaimResourceEntry;versionId:string}>
 export type RegisteredEmployeeTriageCommand=Readonly<{taskReference:string;action:EmergencyTriageAction}>
+export type RegisteredEmergencyCallbackCommand = Readonly<{ taskReference: string; media: PortalRtcCallMedia }>
+/** Trusted BFF lookup of the recorded subject and the Task requester's delivery actor. */
+export type RegisteredEmergencyCallbackRecipientResolver = (
+ binding: Readonly<{
+  taskReference: string; subjectReference: string; requesterReference: string;
+  providerDid: string; professionalGroupReference: string;
+ }>,
+) => Promise<Readonly<{
+ subjectReference: string; subjectIdentifier: string; requesterReference: string; recipientActorIdentifier: string;
+}>>
 export class RegisteredEmployeeClinicalCareDeniedError extends Error{
  constructor(readonly reason:string='binding_denied',readonly status=403){super(`registered_employee_clinical_care_${reason}`)}
 }
@@ -53,7 +70,7 @@ type IntakeResource = 'ServiceRequest' | 'Task' | 'Communication'
 type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>}
 
 /**
- * Fixed emergency intake and Task triage for a registered employee. Recorded DCR identity is only
+ * Fixed emergency intake, Task triage and assignee callback publication for a registered employee. Recorded DCR identity is only
  * a custody prerequisite; current local Encounter Consent is separate, and
  * GW remains authoritative for clinical permissions and active licences.
  * No path/resource/action transport escape hatch, controller admission,
@@ -198,6 +215,71 @@ export class RegisteredEmployeeClinicalCareClient{
    }
   }
  }
+ /** Publishes one invitation from the current assignee of the authoritative emergency Task. */
+ async startEmergencyCallback(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: RegisteredEmergencyCallbackCommand,
+  resolveRecipient: RegisteredEmergencyCallbackRecipientResolver,
+ ): Promise<PortalRtcCallEvent> {
+  const raw = fields(command, ['taskReference', 'media'])
+  const taskReference = reference(raw.taskReference, 'Task')
+  const media = raw.media
+  if (media !== 'audio' && media !== 'video') throw denied('callback_media_invalid', 400)
+  const opened = await this.#open(input)
+  const row = (await this.#read(opened)).find(task => task.entry.reference === taskReference)
+  if (!row) throw denied('callback_task_not_found', 404)
+  const task = readEmergencyTriageTask(row.entry)
+  if (task.ownerReference !== opened.before.responder) throw denied('callback_task_owner_required')
+  if (!['accepted', 'in-progress'].includes(task.status)) throw denied('callback_task_inactive', 409)
+  if (!task.communicationThreadId) throw denied('callback_thread_required', 409)
+  const callback = prepareEmergencyResponderCallback({ taskEntry: row.entry, responderReference: opened.before.responder, media })
+  const { professionalGroupReference } = this.#options.triageRouting
+  const recipient = await resolveRecipient({
+   taskReference, subjectReference: callback.subjectReference, requesterReference: callback.requesterReference,
+   providerDid: this.#options.gateway.providerDid, professionalGroupReference,
+  })
+  if (recipient.requesterReference !== callback.requesterReference
+   || canonicalClinicalSubjectReference(recipient.subjectReference) !== canonicalClinicalSubjectReference(callback.subjectReference)) {
+   throw denied('callback_recipient_binding_invalid')
+  }
+  const subjectIdentifier = text(recipient.subjectIdentifier)
+  const recipientActorIdentifier = text(recipient.recipientActorIdentifier)
+  if (!/^(?:did:web:|urn:uuid:)[^\s]+$/u.test(subjectIdentifier)
+   || !/^(?:did:web:[^\s]+|Group\/[A-Za-z0-9][A-Za-z0-9.-]{0,63})$/u.test(recipientActorIdentifier)) {
+   throw denied('callback_recipient_binding_invalid')
+  }
+  const latest = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
+  if (!latest || !same(latest, row)) throw denied('callback_task_changed', 409)
+
+  const event = normalizePortalRtcCallEvent({
+   version: 1, callId: randomUUID(), threadId: callback.communicationThreadId, subjectIdentifier,
+   professionalGroupReference, callerActorIdentifier: text(opened.before.profile.actorDid),
+   recipientActorIdentifier, media: [callback.media], state: PortalRtcCallState.Ringing, occurredAt: this.#now().toISOString(),
+  })
+  const messageId = `${event.callId}-${event.state}`
+  const { message } = createCommMsgExtendedDraft({
+   messageId, thid: `${messageId}-request`, subject: subjectIdentifier, sender: event.callerActorIdentifier,
+   sent: event.occurredAt, status: 'completed', category: CommunicationCategoryCodes.Notification.claim,
+   recipient: [...new Set([buildSubjectCommunicationGroupReference(subjectIdentifier), professionalGroupReference, recipientActorIdentifier])],
+   claims: {
+    [CommunicationClaim.Identifier]: messageId,
+    [CommunicationClaim.PartOf]: event.threadId,
+    [CommunicationClaim.ContentAttachmentType]: PORTAL_RTC_CALL_CONTENT_TYPE,
+    [CommunicationClaim.ContentAttachmentTitle]: 'portal-rtc-call.json',
+    [CommunicationClaim.ContentAttachmentData]: Buffer.from(JSON.stringify(event)).toString('base64'),
+    [CommunicationClaim.NoteText]: 'portal-rtc-call',
+   },
+  })
+  const receipt = await opened.exchange('_batch', {
+   resourceType: 'Bundle', type: 'batch', data: message.body.data.map(entry => ({
+    ...entry, request: { method: 'POST', url: `Communication/${entry.id}` },
+   })),
+  }, 'Communication')
+  const outcome = summarizeBundleResponse(receipt)
+  if (outcome.totalOperations !== 1 || outcome.successfulOperations !== 1) throw denied('callback_publication_failed', 502)
+  return event
+ }
+
  async transitionEmergencyTriageTask(input:RegisteredEmployeeClinicalCareInput,command:RegisteredEmployeeTriageCommand):Promise<Readonly<{entry:FlatClaimResourceEntry;previousVersionId:string}>>{
   const raw=fields(command,['taskReference','action']),taskReference=reference(raw.taskReference,'Task'),action=text(raw.action)
   if(!['acknowledge','start','escalate','reject','complete'].includes(action))throw denied('triage_action_invalid',400)
