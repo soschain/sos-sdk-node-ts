@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-23
+
 - Preserve the current clinical card selection after an unchanged authoritative directory refresh. Clear the selected grant when an assignment changes or the SMART token is no longer valid.
 
 - Bind a cardless Personal registration draft to the requested Organization, verified controller contact and configured Gateway provider over the existing OIDC bootstrap transport.
