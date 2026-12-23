@@ -241,6 +241,19 @@ export class RegisteredProfileAccess{
   })
   const {subjectDid:_subject,selectedSubjectDid:_selected,sealedAccessToken:_token,attester:_attester,actorMode:_mode,...rest}=opened.session
   const authorizedSubjectDids=assignments.map(subject=>subject.subjectDid)
+  const bySubject = (left: RegisteredProfileAuthorizedSubject, right: RegisteredProfileAuthorizedSubject) =>
+    left.subjectDid.localeCompare(right.subjectDid)
+  const currentSubjectDids = [...authorizedSubjectDids].sort()
+  const assignmentsUnchanged = equal([...assignments].sort(bySubject), [...(rest.authorizedSubjects ?? [])].sort(bySubject))
+    && equal(currentSubjectDids, [...(rest.authorizedSubjectDids ?? [])].sort())
+    && equal(currentSubjectDids, [...opened.profile.allowedSubjectDids].sort())
+
+  // Fresh directory evidence confirms the existing authority. Preserve the
+  // sealed selection only while its independently verified SMART grant is valid.
+  if (assignmentsUnchanged && _token && await this.readSelectedGrant(opened).then(() => true, () => false)) {
+    await this.commit(opened)
+    return { session: await this.resolveActorSession(input), subjects }
+  }
   await this.commit(opened,{...rest,authorizedSubjects:assignments,authorizedSubjectDids,scopes:[]},{...opened.profile,allowedSubjectDids:authorizedSubjectDids,updatedAt:this.now().toISOString()})
   return {session:await this.resolveActorSession(input),subjects}
  }
@@ -321,18 +334,37 @@ export class RegisteredProfileAccess{
   const {scopes}=await this.token(accessToken,opened,text(patient),requested,body,exactScope)
   return {accessToken,scopes}
  }
- async resolveSession(input:SessionInput):Promise<RegisteredProfileSelectedSession>{
-  const opened=await this.opened(input),session=opened.session
-  if(!session.subjectDid||!session.selectedSubjectDid||!session.sealedAccessToken||!session.scopes.length||!session.authorizedSubjects?.some(subject=>subject.subjectDid===session.selectedSubjectDid&&subject.transportSubjectDid===session.subjectDid))throw denied()
-  const assignment=session.authorizedSubjects.find(subject=>subject.subjectDid===session.selectedSubjectDid)
-  if(!assignment||session.actorMode!==assignment.actorMode||!equal(session.attester,assignment.attester))throw denied()
-  const accessToken=await this.options.sealer.unseal(session.sealedAccessToken,`${input.sessionId}:access-token`)
+ private async readSelectedGrant(opened: Opened) {
+  const { session, profile } = opened
+  const { sessionId, subjectDid, selectedSubjectDid, sealedAccessToken, scopes } = session
+  if (!subjectDid || !selectedSubjectDid || !sealedAccessToken || !scopes.length) throw denied()
+  const assignment = session.authorizedSubjects?.find(subject =>
+    subject.subjectDid === selectedSubjectDid && subject.transportSubjectDid === subjectDid)
+  if (!assignment || session.actorMode !== assignment.actorMode || !equal(session.attester, assignment.attester)) throw denied()
+
+  const accessToken = await this.options.sealer.unseal(sealedAccessToken, `${sessionId}:access-token`)
   // The signed response correlated the original HTTP operation before sealing.
   // The token has its own identifier; resolve re-verifies its current authority and time claims.
-  const parts=accessToken.split('.');if(parts.length!==3)throw denied()
-  const claims=record(JSON.parse(Buffer.from(parts[1]!,'base64url').toString('utf8')))
-  await this.token(accessToken,opened,session.subjectDid,session.scopes,{subject:session.subjectDid,scope:session.scopes.join(' '),token_type:'Bearer'})
+  const parts = accessToken.split('.')
+  if (parts.length !== 3) throw denied()
+  const { claims } = await this.token(accessToken, opened, subjectDid, scopes,
+    { subject: subjectDid, scope: scopes.join(' '), token_type: 'Bearer' })
+  return {
+    subjectDid, selectedSubjectDid, accessToken, scopes: [...scopes],
+    actorMode: session.actorMode ?? profile.actorMode, expiresAt: Number(claims.exp),
+    ...(session.attester ? { attester: session.attester } : {}),
+  }
+ }
+
+ async resolveSession(input: SessionInput): Promise<RegisteredProfileSelectedSession> {
+  const opened = await this.opened(input)
+  const { expiresAt, ...grant } = await this.readSelectedGrant(opened)
   await this.commit(opened)
-  return {sessionId:input.sessionId,profile:this.profileView(opened.profile,session),subjectDid:session.subjectDid,selectedSubjectDid:session.selectedSubjectDid,actorMode:session.actorMode??opened.profile.actorMode,scopes:[...session.scopes],accessToken,...(session.attester?{attester:session.attester}:{}),...await this.capabilities(input,opened,Number(claims.exp))}
+  return {
+    sessionId: input.sessionId,
+    profile: this.profileView(opened.profile, opened.session),
+    ...grant,
+    ...await this.capabilities(input, opened, expiresAt),
+  }
  }
 }

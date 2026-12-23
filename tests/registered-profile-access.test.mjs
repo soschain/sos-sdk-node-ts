@@ -1,4 +1,4 @@
-// Flow contract: one existing actor unlocks registered custody, discovers only provider-confirmed subjects through real encrypted HTTP protocol bytes, obtains exact subject-bound SMART authorization using its normal ES384 client-assertion key, and resolves/reset/revokes the same sealed session. The signed response correlates its request while each SMART JWT retains its independent identifier. The HTTP peer is synthetic protocol evidence, not online GW acceptance.
+// Flow contract: one existing actor unlocks registered custody, discovers only provider-confirmed subjects through real encrypted HTTP protocol bytes, obtains exact subject-bound SMART authorization using its normal ES384 client-assertion key, and preserves the same valid selection across a fresh unchanged directory. Expiry or a changed assignment clears its clinical authority. The signed response correlates its request while each SMART JWT retains its independent identifier. The HTTP peer is synthetic protocol evidence, not online GW acceptance.
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
@@ -308,6 +308,41 @@ test('drives unlock, registered encrypted discovery, exact-key SMART selection a
  const reset=await f.vault.get(sessions,f.sessionId)
  assert.equal(reset.sealedAccessToken,undefined);assert.equal(reset.subjectDid,undefined);assert.deepEqual(reset.scopes,[])
  assert.equal(f.state.requests.some(item=>item.path.includes('/Device/')||item.path.includes('/_exchange')),false)
+})
+
+test('retains the current clinical selection when authoritative directory assignments are unchanged', async t => {
+  const f = await begin(t)
+  const input = { ...request(f.sessionId), verifiedContact: { email: safe.firstContactEmail } }
+  await f.access.refreshAuthorizedSubjects(input)
+  const selected = await f.access.selectAuthorizedSubject({ ...input, subjectDid: alias, scopes: [requestedScope] })
+  const before = await f.vault.get(sessions, f.sessionId)
+
+  const directory = await f.access.refreshAuthorizedSubjects(input)
+
+  assert.deepEqual(directory.session.authorizedSubjectDids, [alias])
+  assert.deepEqual(await f.vault.get(sessions, f.sessionId), before)
+  const current = await f.access.resolveSession(input)
+  assert.equal(current.selectedSubjectDid, alias)
+  assert.equal(current.accessToken, selected.accessToken)
+  assert.equal(f.state.requests.filter(row => row.path === smartPath).length, 1)
+})
+
+test('drops the selected clinical grant when its authoritative directory assignment is removed', async t => {
+  const f = await begin(t)
+  const input = { ...request(f.sessionId), verifiedContact: { email: safe.firstContactEmail } }
+  f.state.setFault('two-subjects')
+  await f.access.refreshAuthorizedSubjects(input)
+  const selected = await f.access.selectAuthorizedSubject({
+    ...input, subjectDid: secondAlias, scopes: [buildScopeSmartCompositionAccess({ subjectDid: secondAlias, accessVerb: 'rs' })],
+  })
+  f.state.setFault('')
+
+  const directory = await f.access.refreshAuthorizedSubjects(input)
+
+  assert.deepEqual(directory.session.authorizedSubjectDids, [alias])
+  assert.equal((await f.vault.get(sessions, f.sessionId)).sealedAccessToken, undefined)
+  await assert.rejects(f.access.resolveSession(input), /denied/u)
+  await assert.rejects(selected.secureTransportAdapter.pack({ thid: randomUUID(), aud: providerDid, body: {} }), /changed|revoked/u)
 })
 
 test('opens a signed printed human card using the index provider canonical binding',async t=>{
