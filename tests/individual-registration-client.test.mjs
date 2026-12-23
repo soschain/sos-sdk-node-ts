@@ -313,3 +313,38 @@ test('does not send member-seat mutations over OIDC bootstrap transport', async 
  await assert.rejects(client.confirmIndividualMemberSeatOrder({ offerId: 'synthetic', checkoutSessionId: 'cs_test_member_seats' }), /member_seat_registered_transport_required/)
  assert.equal(requests, 0)
 })
+
+test('saves a cardless Personal draft and binds the acknowledgement to its Organization, provider and contact', async () => {
+ const verifiedContact = { contactKind: 'email', contact: safe.firstContactEmail }
+ const draft = { ...claims }
+ delete draft['Organization.alternateName']
+ function draftRows({ provider = recipientDid, id = safe.resourceUuid, contact = verifiedContact.contact, state = 'draft_saved', status = '201' } = {}) {
+  const rows = registrationRows(provider)
+  const [row] = rows
+  row.resource.id = id
+  row.response.status = status
+  delete row.resource.meta.claims['org.schema.Organization.sameAs']
+  Object.assign(row.resource.meta.claims, {
+   'org.schema.FamilyRegistration.status': state,
+   'org.schema.Organization.owner.email': contact,
+  })
+  return rows
+ }
+ for (const status of ['201', '200']) {
+  await withGatewayRows(draftRows({ status }), async client => {
+   const result = await client.savePersonalOrganizationDraft({ claims: draft, verifiedContact }, quick)
+   assert.deepEqual(result, { organizationId: safe.resourceUuid, status: 'draft_saved' })
+  }, { actor: 'recipient' })
+ }
+ for (const override of [
+  { id: safe.demoOrganizationUuids.healthCare },
+  { provider: `${safe.didWeb}:foreign-provider` },
+  { contact: safe.individualEmail },
+  { state: 'new_created' },
+ ]) {
+  await withGatewayRows(draftRows(override), async client => {
+   await assert.rejects(client.savePersonalOrganizationDraft({ claims: draft, verifiedContact }, quick),
+    /personal_registration_draft_receipt_invalid/u)
+  }, { actor: 'recipient' })
+ }
+})

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve the current clinical card selection after an unchanged authoritative directory refresh. Clear the selected grant when an assignment changes or the SMART token is no longer valid.
+
+- Bind a cardless Personal registration draft to the requested Organization, verified controller contact and configured Gateway provider over the existing OIDC bootstrap transport.
+
 - Resolve provider-local patient and device bindings from an already authorized, current index DocumentReference before a linked-device FHIR search. Require the exact registered FHIR Observation endpoint and rebuild the query from the caller’s filters.
 
 - Search a linked device’s FHIR R4 Observations by interval and coded measurement type. Verify that every matched entry in the returned searchset respects the filters and patient/device binding.
