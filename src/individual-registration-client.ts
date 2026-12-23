@@ -93,6 +93,41 @@ export class IndividualRegistrationClient{
   return {registration,...receipt}
  }
 
+ /** Records a cardless draft without returning an Offer or activating the Organization. */
+ async savePersonalOrganizationDraft(
+  input: RegistrationInput & Readonly<{ verifiedContact: ActorContactInput }>,
+  pollOptions?: PollOptions,
+ ) {
+  if (this.options.transportProfile !== 'oidc-bootstrap-json') throw new TypeError('personal_registration_oidc_required')
+  const { claims: proposed, verifiedContact } = input
+  const requestedId = personalRegistrationClaim(proposed, Organization.IdentifierValue)
+  const organizationId = normalizeUuid(requestedId)
+  const { contactKind } = verifiedContact
+  const accountContact = normalizeActorContact(verifiedContact)
+  const contactClaim = contactKind === 'email' ? Organization.OwnerEmail : Organization.OwnerTelephone
+  const matchesContact = (value: string | undefined) => Boolean(value
+   && normalizeActorContact({ contactKind, contact: value }) === accountContact)
+
+  if (!requestedId || !organizationId || personalRegistrationClaim(proposed, Organization.SameAs)
+   || !matchesContact(personalRegistrationClaim(proposed, contactClaim))) {
+   throw new TypeError('personal_registration_draft_request_invalid')
+  }
+
+  const registration = await this.submitRegistration(input, pollOptions)
+  const rows = entries(registration.poll.body).filter(row => row.type === GatewayResponseEntryTypes.FamilyRegistrationOffer)
+  const row = rows[0]
+  const resource = record(row?.resource)
+  const responseStatus = record(row?.response)?.status
+  if (rows.length !== 1 || !row || resource?.resourceType !== 'Organization'
+   || normalizeUuid(text(resource.id)) !== organizationId || (responseStatus !== '201' && responseStatus !== '200')
+   || personalRegistrationClaim(claims(row), 'org.schema.FamilyRegistration.status') !== 'draft_saved'
+   || personalRegistrationClaim(claims(row), Offer.OfferedBy) !== this.options.recipientDid
+   || !matchesContact(personalRegistrationClaim(claims(row), contactClaim))) {
+   throw new TypeError('personal_registration_draft_receipt_invalid')
+  }
+  return { organizationId: requestedId, status: 'draft_saved' as const }
+ }
+
  /** Personal OIDC creation may receive a previously registered Organization owned by the same account. */
  async registerPersonalOrganization(
   input: RegistrationInput & Readonly<{ verifiedContact: ActorContactInput }>,
