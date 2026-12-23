@@ -52,12 +52,16 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
  await peer.provisionCommunicationKeys(peerContext,Buffer.alloc(32,17).toString('base64url'));const peerKeys=peer.getPublicJwks(peerContext)
  const client=await api.openRegisteredCommunicationWallet({walletKeyDerivationId:profile.walletKeyDerivationId,unlockedWalletSeed:seed,registeredPublicJwks:profile.publicJwks,resolveRecipientJwk:async did=>{assert.equal(did,providerDid);return peerKeys.encryption}})
  const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${sector===DataspaceSectors.HealthCare?safe.demoOrganizationUuids.healthCare:safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
- const state={fault:'',allowCallback:false,requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
+ const state={fault:'',allowCallback:false,communications:[],requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
  async function fetchImpl(url,init){
   assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer synthetic-host-verified-token');assert.equal(init.headers['Content-Type'],'application/x-www-form-urlencoded')
   const path=new URL(url).pathname
   const allowed=[prefix+'/_search',prefix+'/_search-response',prefix+'/_batch',prefix+'/_batch-response']
-  if(state.allowCallback)allowed.push(...['_batch','_batch-response'].map(action=>`/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization/org.hl7.fhir.api/Communication/${action}`))
+  if(state.allowCallback) {
+   const area = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}`
+   allowed.push(...['_batch','_batch-response'].map(action=>`${area}/organization/org.hl7.fhir.api/Communication/${action}`))
+   allowed.push(...['_search','_search-response'].map(action=>`${area}/individual/org.hl7.fhir.api/Communication/${action}`))
+  }
   assert.ok(allowed.includes(path),'only fixed triage and callback Communication routes')
   const packed=new URLSearchParams(init.body).get('request');assert.ok(packed)
   const opened=await peer.unpackWithContext(packed,{context:peerContext}),message=opened.content
@@ -65,10 +69,16 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
   state.requests.push({path,message});await state.afterReceive?.({path,message})
   if(state.fault==='licence')return new Response(JSON.stringify({error:'employee_licence_inactive'}),{status:403})
   if(state.fault==='conflict'&&path.endsWith('/_batch'))return new Response(JSON.stringify({error:'version_conflict'}),{status:409})
-  if(!path.endsWith('-response')){jobs.set(message.thid,{path,message});if(path.endsWith('/_batch'))state.mutations.push(message);return new Response('{}',{status:202})}
+  if(!path.endsWith('-response')){
+   jobs.set(message.thid,{path,message})
+   if(path.endsWith('/_batch'))state.mutations.push(message)
+   return new Response('{}',{status:202})
+  }
   const job=jobs.get(message.thid);assert.ok(job)
   let body
-  if(job.path.endsWith('/_search')){
+  if(job.path.endsWith('/Communication/_search')){
+   body={data:state.communications.map(resource=>({resource,response:{status:'200'}}))}
+  }else if(job.path.endsWith('/_search')){
    const row=structuredClone(task)
    if(state.fault==='native')row.status='requested'
    if(state.fault==='nested')row.meta.claims[T.For]={reference:'Patient/forged'}
@@ -284,4 +294,55 @@ test('does not publish when Encounter permission is revoked during recipient res
  }), error => error.reason === 'current_encounter_consent_required')
  assert.equal(s.state.requests.length, 2)
  assert.deepEqual(s.state.mutations, [])
+})
+
+function callbackCommunication(event) {
+ const id = `${event.callId}-${event.state}`
+ return { resourceType: 'Communication', id, meta: { claims: {
+  [C.Identifier]: id, [C.Subject]: event.subjectIdentifier, [C.PartOf]: event.threadId,
+  [C.ContentAttachmentType]: PORTAL_RTC_CALL_CONTENT_TYPE,
+  [C.ContentAttachmentData]: Buffer.from(JSON.stringify(event)).toString('base64'),
+ } } }
+}
+
+test('closes the received callback on the exact Task thread and reuses the terminal receipt on retry', async () => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const ringing = await client.startEmergencyCallback(s.input, command, async () => recipient)
+ const received = { ...ringing, state: 'received' }
+ s.state.communications = [callbackCommunication(ringing), callbackCommunication(received)]
+ s.task.meta.claims[T.Status] = 'completed'
+ s.task.meta.claims['Task.meta.versionId'] = '8'
+ const end = { taskReference: command.taskReference, callId: ringing.callId, outcome: 'cancelled' }
+ const completed = await client.endEmergencyCallback(s.input, end, async () => recipient)
+ assert.equal(completed.state, 'completed')
+ assert.equal(completed.threadId, ringing.threadId)
+ assert.equal(completed.recipientActorIdentifier, ringing.recipientActorIdentifier)
+ assert.ok(Date.parse(completed.occurredAt) > Date.parse(received.occurredAt))
+ assert.equal(s.state.mutations.length, 2)
+ const lookup = s.state.requests.find(({path}) => path.endsWith('/Communication/_search'))
+ assert.ok(lookup.path.includes('/individual/'))
+ const parameters = lookup.message.body.entry[0].resource.parameter
+ assert.ok(parameters.some(parameter => parameter.name === 'subject' && parameter.valueString === recipient.subjectIdentifier))
+ s.state.communications.push(callbackCommunication(completed))
+ assert.deepEqual(await client.endEmergencyCallback(s.input, end, async () => recipient), completed)
+ assert.equal(s.state.mutations.length, 2)
+})
+
+test('does not close a callback belonging to another thread or another caller', async () => {
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const ringing = await client.startEmergencyCallback(s.input, command, async () => recipient)
+ const end = { taskReference: command.taskReference, callId: ringing.callId, outcome: 'missed' }
+ for (const substitution of [
+  { threadId: safe.demoOrganizationUuids.publicSafety },
+  { callerActorIdentifier: safe.didWeb },
+ ]) {
+  s.state.communications = [callbackCommunication({ ...ringing, ...substitution })]
+  await assert.rejects(() => client.endEmergencyCallback(s.input, end, async () => recipient),
+   error => error.reason === 'callback_call_not_found' && error.status === 404)
+ }
+ assert.equal(s.state.mutations.length, 1)
 })

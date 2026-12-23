@@ -5,9 +5,10 @@ import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
 import {CommunicationClaim,TaskClaim} from 'fhir-data-utils-ts/claims'
 import {CommunicationCategoryCodes,canonicalClinicalSubjectReference} from 'fhir-data-utils-ts'
+import {buildCommunicationParticipantSearchParameters} from 'fhir-data-utils-ts/communication-participant-search'
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
 import {
- PORTAL_RTC_CALL_CONTENT_TYPE,PortalRtcCallState,normalizePortalRtcCallEvent,
+ PORTAL_RTC_CALL_CONTENT_TYPE,PortalRtcCallState,normalizePortalRtcCallEvent,resolvePortalRtcCallTerminalState,
  type PortalRtcCallEvent,type PortalRtcCallMedia,
 } from 'sos-data-utils-ts/portal-rtc-call'
 import {createCommMsgExtendedDraft} from 'sos-sdk-core-ts/communication-message-draft'
@@ -47,6 +48,9 @@ export type RegisteredEmployeeClinicalCareOptions=Readonly<{
 export type RegisteredEmployeeClinicalTask=Readonly<{entry:FlatClaimResourceEntry;versionId:string}>
 export type RegisteredEmployeeTriageCommand=Readonly<{taskReference:string;action:EmergencyTriageAction}>
 export type RegisteredEmergencyCallbackCommand = Readonly<{ taskReference: string; media: PortalRtcCallMedia }>
+export type RegisteredEmergencyCallbackEndCommand = Readonly<{
+ taskReference: string; callId: string; outcome?: 'cancelled' | 'missed';
+}>
 /** Trusted BFF lookup of the recorded subject and the Task requester's delivery actor. */
 export type RegisteredEmergencyCallbackRecipientResolver = (
  binding: Readonly<{
@@ -152,7 +156,8 @@ export class RegisteredEmployeeClinicalCareClient{
   const exchange=async(action:'_search'|'_batch',body:Row,resourceType:IntakeResource='Task')=>{
    await guard();const thid=`clinical-triage-${randomUUID()}`,payload={thid,jti:thid,iss:identity.actorDid,aud:options.gateway.providerDid,client_id:identity.clientId,body}
    const format = resourceType === 'Communication' ? 'org.hl7.fhir.api' : 'org.hl7.fhir.r5'
-   const path=buildTenantResourceActionPath({...before.route,version:'v1',section:'organization',format,resourceType,action})
+   const section=resourceType==='Communication'&&action==='_search'?'individual':'organization'
+   const path=buildTenantResourceActionPath({...before.route,version:'v1',section,format,resourceType,action})
    const result=await transport.exchange(path,payload,options.gateway.responseIssuer,options.pollOptions);await guard();return result.poll.body
   }
   return {before,exchange,guard}
@@ -226,20 +231,65 @@ export class RegisteredEmployeeClinicalCareClient{
   const media = raw.media
   if (media !== 'audio' && media !== 'video') throw denied('callback_media_invalid', 400)
   const opened = await this.#open(input)
+  const binding = await this.#resolveCallback(opened, taskReference, resolveRecipient, media)
+  await this.#assertCurrentCallbackTask(opened, binding.row)
+  const event = normalizePortalRtcCallEvent({
+   version: 1, callId: randomUUID(), threadId: binding.threadId, subjectIdentifier: binding.subjectIdentifier,
+   professionalGroupReference: binding.professionalGroupReference, callerActorIdentifier: binding.callerActorIdentifier,
+   recipientActorIdentifier: binding.recipientActorIdentifier, media: [media], state: PortalRtcCallState.Ringing,
+   occurredAt: this.#now().toISOString(),
+  })
+  return this.#publishCallback(opened, event)
+ }
+
+ /** Ends the stored call for the exact assigned Task and returns the terminal Communication. */
+ async endEmergencyCallback(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: RegisteredEmergencyCallbackEndCommand,
+  resolveRecipient: RegisteredEmergencyCallbackRecipientResolver,
+ ): Promise<PortalRtcCallEvent> {
+  const raw = fields(command, ['taskReference', 'callId', 'outcome'])
+  const taskReference = reference(raw.taskReference, 'Task')
+  const callId = text(raw.callId)
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(callId)) throw denied('callback_call_id_invalid', 400)
+  const outcome = raw.outcome
+  if (outcome !== undefined && outcome !== PortalRtcCallState.Cancelled && outcome !== PortalRtcCallState.Missed) {
+   throw denied('callback_outcome_invalid', 400)
+  }
+  const opened = await this.#open(input)
+  const binding = await this.#resolveCallback(opened, taskReference, resolveRecipient)
+  const events = await this.#readCallbackEvents(opened, binding, callId)
+  if (!events.some(event => event.state === PortalRtcCallState.Ringing)) throw denied('callback_call_not_found', 404)
+  const terminal = events.filter(event => event.state !== PortalRtcCallState.Ringing && event.state !== PortalRtcCallState.Received)
+  if (new Set(terminal.map(event => event.state)).size > 1) throw denied('callback_terminal_state_ambiguous', 409)
+  const current = terminal[0] ?? events.find(event => event.state === PortalRtcCallState.Received) ?? events[0]
+  await this.#assertCurrentCallbackTask(opened, binding.row)
+  if (current.state === PortalRtcCallState.Ringing && outcome === undefined) throw denied('callback_outcome_required', 400)
+  const state = resolvePortalRtcCallTerminalState(current.state, outcome)
+  if (state === current.state) return current
+  const occurredAt = new Date(Math.max(this.#now().getTime(), Date.parse(current.occurredAt) + 1)).toISOString()
+  return this.#publishCallback(opened, normalizePortalRtcCallEvent({ ...current, state, occurredAt }))
+ }
+
+ async #resolveCallback(
+  opened: OpenedClinicalCare, taskReference: string,
+  resolveRecipient: RegisteredEmergencyCallbackRecipientResolver, media?: PortalRtcCallMedia,
+ ) {
   const row = (await this.#read(opened)).find(task => task.entry.reference === taskReference)
   if (!row) throw denied('callback_task_not_found', 404)
   const task = readEmergencyTriageTask(row.entry)
   if (task.ownerReference !== opened.before.responder) throw denied('callback_task_owner_required')
-  if (!['accepted', 'in-progress'].includes(task.status)) throw denied('callback_task_inactive', 409)
+  const active = ['accepted', 'in-progress'].includes(task.status)
+  if (!active && (media !== undefined || task.status !== 'completed')) throw denied('callback_task_inactive', 409)
   if (!task.communicationThreadId) throw denied('callback_thread_required', 409)
-  const callback = prepareEmergencyResponderCallback({ taskEntry: row.entry, responderReference: opened.before.responder, media })
+  if (media !== undefined) prepareEmergencyResponderCallback({ taskEntry: row.entry, responderReference: opened.before.responder, media })
   const { professionalGroupReference } = this.#options.triageRouting
   const recipient = await resolveRecipient({
-   taskReference, subjectReference: callback.subjectReference, requesterReference: callback.requesterReference,
+   taskReference, subjectReference: task.subjectReference, requesterReference: task.requesterReference,
    providerDid: this.#options.gateway.providerDid, professionalGroupReference,
   })
-  if (recipient.requesterReference !== callback.requesterReference
-   || canonicalClinicalSubjectReference(recipient.subjectReference) !== canonicalClinicalSubjectReference(callback.subjectReference)) {
+  if (recipient.requesterReference !== task.requesterReference
+   || canonicalClinicalSubjectReference(recipient.subjectReference) !== canonicalClinicalSubjectReference(task.subjectReference)) {
    throw denied('callback_recipient_binding_invalid')
   }
   const subjectIdentifier = text(recipient.subjectIdentifier)
@@ -248,19 +298,62 @@ export class RegisteredEmployeeClinicalCareClient{
    || !/^(?:did:web:[^\s]+|Group\/[A-Za-z0-9][A-Za-z0-9.-]{0,63})$/u.test(recipientActorIdentifier)) {
    throw denied('callback_recipient_binding_invalid')
   }
-  const latest = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
-  if (!latest || !same(latest, row)) throw denied('callback_task_changed', 409)
+  return {
+   row, threadId: task.communicationThreadId, authoredAt: task.authoredAt, subjectIdentifier, professionalGroupReference,
+   callerActorIdentifier: text(opened.before.profile.actorDid), recipientActorIdentifier,
+  }
+ }
 
-  const event = normalizePortalRtcCallEvent({
-   version: 1, callId: randomUUID(), threadId: callback.communicationThreadId, subjectIdentifier,
-   professionalGroupReference, callerActorIdentifier: text(opened.before.profile.actorDid),
-   recipientActorIdentifier, media: [callback.media], state: PortalRtcCallState.Ringing, occurredAt: this.#now().toISOString(),
-  })
+ async #assertCurrentCallbackTask(opened: OpenedClinicalCare, row: RegisteredEmployeeClinicalTask) {
+  const latest = (await this.#read(opened)).find(candidate => candidate.entry.reference === row.entry.reference)
+  if (!latest || !same(latest, row)) throw denied('callback_task_changed', 409)
+ }
+
+ async #readCallbackEvents(opened: OpenedClinicalCare, binding: Readonly<{
+  subjectIdentifier: string; callerActorIdentifier: string; recipientActorIdentifier: string;
+  professionalGroupReference: string; threadId: string; authoredAt: string;
+ }>, callId: string): Promise<PortalRtcCallEvent[]> {
+  const states = new Map<string, PortalRtcCallEvent>()
+  const count = 100
+  const deadline = Date.now() + (this.#options.pollOptions?.timeoutMs ?? 60_000)
+  let page = 1
+  for (;;) {
+   if (Date.now() >= deadline) throw denied('callback_history_timeout', 504)
+   const parameters = buildCommunicationParticipantSearchParameters({
+    subject: binding.subjectIdentifier, actorId: binding.callerActorIdentifier, periodStart: binding.authoredAt, count, page,
+   })
+   const body = await opened.exchange('_search', {
+    resourceType: 'Bundle', type: 'search',
+    entry: [{ request: { method: 'POST', url: 'Communication/_search' }, resource: parameters }],
+   }, 'Communication')
+   const rows = extractBundleSearchResources(body)
+   for (const resource of rows) {
+    if (resource.resourceType !== 'Communication') continue
+    const claims = own(own(resource.meta).claims)
+    const identifier = claims[CommunicationClaim.Identifier]
+    if (typeof identifier !== 'string' || !identifier.startsWith(`${callId}-`)) continue
+    if (claims[CommunicationClaim.ContentAttachmentType] !== PORTAL_RTC_CALL_CONTENT_TYPE) continue
+    const event = normalizePortalRtcCallEvent(JSON.parse(Buffer.from(text(claims[CommunicationClaim.ContentAttachmentData], 65_536), 'base64').toString('utf8')))
+    if (identifier !== `${callId}-${event.state}` || event.callId !== callId
+     || event.subjectIdentifier !== binding.subjectIdentifier || event.threadId !== binding.threadId
+     || claims[CommunicationClaim.Subject] !== event.subjectIdentifier || claims[CommunicationClaim.PartOf] !== event.threadId
+     || event.callerActorIdentifier !== binding.callerActorIdentifier || event.recipientActorIdentifier !== binding.recipientActorIdentifier
+     || event.professionalGroupReference !== binding.professionalGroupReference) continue
+    const existing = states.get(event.state)
+    if (existing && !same(existing, event)) throw denied('callback_history_ambiguous', 409)
+    states.set(event.state, event)
+   }
+   if (rows.length < count) return [...states.values()]
+   page += 1
+  }
+ }
+
+ async #publishCallback(opened: OpenedClinicalCare, event: PortalRtcCallEvent) {
   const messageId = `${event.callId}-${event.state}`
   const { message } = createCommMsgExtendedDraft({
-   messageId, thid: `${messageId}-request`, subject: subjectIdentifier, sender: event.callerActorIdentifier,
+   messageId, thid: `${messageId}-request`, subject: event.subjectIdentifier, sender: event.callerActorIdentifier,
    sent: event.occurredAt, status: 'completed', category: CommunicationCategoryCodes.Notification.claim,
-   recipient: [...new Set([buildSubjectCommunicationGroupReference(subjectIdentifier), professionalGroupReference, recipientActorIdentifier])],
+   recipient: [...new Set([buildSubjectCommunicationGroupReference(event.subjectIdentifier), event.professionalGroupReference, event.recipientActorIdentifier])],
    claims: {
     [CommunicationClaim.Identifier]: messageId,
     [CommunicationClaim.PartOf]: event.threadId,
