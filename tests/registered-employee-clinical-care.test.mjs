@@ -12,20 +12,32 @@ import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-pri
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
 import {CommunicationClaim as C,TaskClaim as T} from 'fhir-data-utils-ts/claims'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
+import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
+import {buildIndividualDidWeb,buildOrganizationDidWeb} from 'sos-data-utils-ts/hosted-did'
 import {PORTAL_RTC_CALL_CONTENT_TYPE} from 'sos-data-utils-ts/portal-rtc-call'
 
 const collections={profiles:'synthetic-clinical-profiles',walletSessions:'synthetic-clinical-sessions',enrollmentGrants:'synthetic-clinical-enrollments',workflowAuthorizations:'synthetic-clinical-workflow-consents'}
 const seed=Buffer.alloc(32,23).toString('base64url'),token=Buffer.alloc(32,37).toString('base64url'),sessionId=createHash('sha256').update(token).digest('hex')
-const clock=new Date('2026-01-01T00:00:00Z'),route={tenantId:safe.tenantId,jurisdiction:'CA',sector:safe.sector},role='ISCO-08|2250'
+const clock=new Date('2026-01-01T00:00:00Z'),defaultRoute={tenantId:safe.tenantId,jurisdiction:'CA',sector:safe.sector},role='ISCO-08|2250'
 // Existing governed synthetic provider wire; no frozen SDK is imported or executed.
-const providerDid=JSON.parse(readFileSync(new URL('./fixtures/employee-draft-provider-oracle.json',import.meta.url),'utf8')).providerDid
-const baseUrl=safe.httpsBaseUrl,hostAuthorityDid=buildAuthorityDidWeb({authority:baseUrl}),prefix=`/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization/org.hl7.fhir.r5/Task`
+const defaultProviderDid=JSON.parse(readFileSync(new URL('./fixtures/employee-draft-provider-oracle.json',import.meta.url),'utf8')).providerDid
+const baseUrl=safe.httpsBaseUrl,hostAuthorityDid=buildAuthorityDidWeb({authority:baseUrl})
+const prefix = taskRoute(defaultRoute)
+const providerDid = defaultProviderDid
+
+function taskRoute(route) {
+ return `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization/org.hl7.fhir.r5/Task`
+}
 const clinicalId=safe.demoOrganizationUuids.healthCare,taskId=safe.resourceUuid,groupReference=`Group/${safe.demoOrganizationUuids.publicHealth}`
 const need=()=>{assert.equal(typeof api.RegisteredEmployeeClinicalCareClient,'function','missing purpose-fixed registered employee clinical-care port');return api.RegisteredEmployeeClinicalCareClient}
 const crypto=new CryptographyService({getRandomBytes:async n=>randomBytes(n),digestString:async(v,a)=>createHash(a.replaceAll('-','').toLowerCase()).update(v).digest('hex'),randomUUID})
 
-async function fixture(contactKind='phone', occupation=role){
+async function fixture(contactKind='phone', occupation=role, sector=defaultRoute.sector){
  const role=occupation
+ const route={...defaultRoute,sector}
+ const prefix=taskRoute(route)
+ const providerDid=sector===defaultRoute.sector
+  ? defaultProviderDid : buildOrganizationDidWeb({hostDidWeb:hostAuthorityDid,...route})
  const vault=new api.TransactionalMemoryVaultRepository(),sealer=api.createAesGcmProfileSealer(Buffer.alloc(32,7)),contact={contactKind,contact:contactKind==='phone'?safe.phoneE164:safe.individualEmail}
  const actorDid=buildOrganizationEmployeeDidWeb({...contact,organizationDidWeb:providerDid,role}),profileId=safe.resourceUuid,ownerId='synthetic-clinical-owner',clientInstanceId='synthetic-clinical-installation',tenantIssuer=`urn:uuid:${safe.demoOrganizationUuids.animalCare}`
  const keys=await api.openServerProfileCustodyKeys({walletKeyDerivationId:'synthetic-clinical-keys',unlockedWalletSeed:seed,binding:{kind:'enrollment'}})
@@ -39,7 +51,7 @@ async function fixture(contactKind='phone', occupation=role){
  const peer=new OrganizationRegistrationWallet({resolveRecipientJwk:async did=>{assert.equal(did,actorDid);return clientEncryption}}),peerContext={runtime:{runtimeId:'synthetic-clinical-gateway',runtimeType:'backend-service'}}
  await peer.provisionCommunicationKeys(peerContext,Buffer.alloc(32,17).toString('base64url'));const peerKeys=peer.getPublicJwks(peerContext)
  const client=await api.openRegisteredCommunicationWallet({walletKeyDerivationId:profile.walletKeyDerivationId,unlockedWalletSeed:seed,registeredPublicJwks:profile.publicJwks,resolveRecipientJwk:async did=>{assert.equal(did,providerDid);return peerKeys.encryption}})
- const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
+ const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${sector===DataspaceSectors.HealthCare?safe.demoOrganizationUuids.healthCare:safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
  const state={fault:'',allowCallback:false,requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
  async function fetchImpl(url,init){
   assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer synthetic-host-verified-token');assert.equal(init.headers['Content-Type'],'application/x-www-form-urlencoded')
@@ -199,19 +211,23 @@ function callbackFixture(s) {
  const command = { taskReference: `Task/${taskId}`, media: 'audio' }
  const recipient = {
   requesterReference: claims[T.Requester], subjectReference: claims[T.For],
-  subjectIdentifier: safe.subjectCardProviders.humanIndexDid, recipientActorIdentifier: safe.didWeb,
+  subjectIdentifier: buildIndividualDidWeb({
+   providerDidWeb: s.profile.providerDid, individualId: safe.demoOrganizationUuids.healthCare,
+  }),
+  recipientActorIdentifier: safe.didWeb,
  }
  return { command, recipient }
 }
 
 test('starts a registered healthcare callback for the accepted Task of the exact assignee', async () => {
- const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner)
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ assert.equal(s.profile.routeContext.sector, DataspaceSectors.HealthCare)
  const { command, recipient } = callbackFixture(s)
  const client = new (need())(s.options)
  const event = await client.startEmergencyCallback(s.input, command, async binding => {
   assert.deepEqual(binding, {
    taskReference: command.taskReference, subjectReference: recipient.subjectReference,
-   requesterReference: recipient.requesterReference, providerDid, professionalGroupReference: groupReference,
+   requesterReference: recipient.requesterReference, providerDid: s.profile.providerDid, professionalGroupReference: groupReference,
   })
   return recipient
  })
@@ -232,7 +248,7 @@ test('starts a registered healthcare callback for the accepted Task of the exact
 })
 
 test('declines callback writes for a different assignee, mismatched requester or Task changed during resolution', async () => {
- const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner)
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
  const { command, recipient } = callbackFixture(s)
  const client = new (need())(s.options)
  const claims = s.task.meta.claims
@@ -251,10 +267,21 @@ test('declines callback writes for a different assignee, mismatched requester or
 })
 
 test('does not acknowledge a callback without a successful Communication receipt', async () => {
- const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner)
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
  const { command, recipient } = callbackFixture(s)
  s.state.fault = 'missing_receipt'
  await assert.rejects(() => new (need())(s.options).startEmergencyCallback(s.input, command, async () => recipient),
   error => error.reason === 'callback_publication_failed' && error.status === 502)
  assert.equal(s.state.mutations.length, 1)
+})
+
+test('does not publish when Encounter permission is revoked during recipient resolution', async () => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ await assert.rejects(() => new (need())(s.options).startEmergencyCallback(s.input, command, async () => {
+  await s.vault.put(collections.workflowAuthorizations, { ...s.authorization, status: 'inactive' })
+  return recipient
+ }), error => error.reason === 'current_encounter_consent_required')
+ assert.equal(s.state.requests.length, 2)
+ assert.deepEqual(s.state.mutations, [])
 })
