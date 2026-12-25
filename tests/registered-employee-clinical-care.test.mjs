@@ -10,19 +10,34 @@ import {CryptographyService} from 'antifraud-data-utils-ts/cryptography'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
-import {TaskClaim as T} from 'fhir-data-utils-ts/claims'
+import {CommunicationClaim as C,TaskClaim as T} from 'fhir-data-utils-ts/claims'
+import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
+import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
+import {buildIndividualDidWeb,buildOrganizationDidWeb} from 'sos-data-utils-ts/hosted-did'
+import {PORTAL_RTC_CALL_CONTENT_TYPE} from 'sos-data-utils-ts/portal-rtc-call'
 
 const collections={profiles:'synthetic-clinical-profiles',walletSessions:'synthetic-clinical-sessions',enrollmentGrants:'synthetic-clinical-enrollments',workflowAuthorizations:'synthetic-clinical-workflow-consents'}
 const seed=Buffer.alloc(32,23).toString('base64url'),token=Buffer.alloc(32,37).toString('base64url'),sessionId=createHash('sha256').update(token).digest('hex')
-const clock=new Date('2026-01-01T00:00:00Z'),route={tenantId:safe.tenantId,jurisdiction:'CA',sector:safe.sector},role='ISCO-08|2250'
+const clock=new Date('2026-01-01T00:00:00Z'),defaultRoute={tenantId:safe.tenantId,jurisdiction:'CA',sector:safe.sector},role='ISCO-08|2250'
 // Existing governed synthetic provider wire; no frozen SDK is imported or executed.
-const providerDid=JSON.parse(readFileSync(new URL('./fixtures/employee-draft-provider-oracle.json',import.meta.url),'utf8')).providerDid
-const baseUrl=safe.httpsBaseUrl,hostAuthorityDid=buildAuthorityDidWeb({authority:baseUrl}),prefix=`/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization/org.hl7.fhir.r5/Task`
+const defaultProviderDid=JSON.parse(readFileSync(new URL('./fixtures/employee-draft-provider-oracle.json',import.meta.url),'utf8')).providerDid
+const baseUrl=safe.httpsBaseUrl,hostAuthorityDid=buildAuthorityDidWeb({authority:baseUrl})
+const prefix = taskRoute(defaultRoute)
+const providerDid = defaultProviderDid
+
+function taskRoute(route) {
+ return `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization/org.hl7.fhir.r5/Task`
+}
 const clinicalId=safe.demoOrganizationUuids.healthCare,taskId=safe.resourceUuid,groupReference=`Group/${safe.demoOrganizationUuids.publicHealth}`
 const need=()=>{assert.equal(typeof api.RegisteredEmployeeClinicalCareClient,'function','missing purpose-fixed registered employee clinical-care port');return api.RegisteredEmployeeClinicalCareClient}
 const crypto=new CryptographyService({getRandomBytes:async n=>randomBytes(n),digestString:async(v,a)=>createHash(a.replaceAll('-','').toLowerCase()).update(v).digest('hex'),randomUUID})
 
-async function fixture(contactKind='phone'){
+async function fixture(contactKind='phone', occupation=role, sector=defaultRoute.sector){
+ const role=occupation
+ const route={...defaultRoute,sector}
+ const prefix=taskRoute(route)
+ const providerDid=sector===defaultRoute.sector
+  ? defaultProviderDid : buildOrganizationDidWeb({hostDidWeb:hostAuthorityDid,...route})
  const vault=new api.TransactionalMemoryVaultRepository(),sealer=api.createAesGcmProfileSealer(Buffer.alloc(32,7)),contact={contactKind,contact:contactKind==='phone'?safe.phoneE164:safe.individualEmail}
  const actorDid=buildOrganizationEmployeeDidWeb({...contact,organizationDidWeb:providerDid,role}),profileId=safe.resourceUuid,ownerId='synthetic-clinical-owner',clientInstanceId='synthetic-clinical-installation',tenantIssuer=`urn:uuid:${safe.demoOrganizationUuids.animalCare}`
  const keys=await api.openServerProfileCustodyKeys({walletKeyDerivationId:'synthetic-clinical-keys',unlockedWalletSeed:seed,binding:{kind:'enrollment'}})
@@ -36,28 +51,41 @@ async function fixture(contactKind='phone'){
  const peer=new OrganizationRegistrationWallet({resolveRecipientJwk:async did=>{assert.equal(did,actorDid);return clientEncryption}}),peerContext={runtime:{runtimeId:'synthetic-clinical-gateway',runtimeType:'backend-service'}}
  await peer.provisionCommunicationKeys(peerContext,Buffer.alloc(32,17).toString('base64url'));const peerKeys=peer.getPublicJwks(peerContext)
  const client=await api.openRegisteredCommunicationWallet({walletKeyDerivationId:profile.walletKeyDerivationId,unlockedWalletSeed:seed,registeredPublicJwks:profile.publicJwks,resolveRecipientJwk:async did=>{assert.equal(did,providerDid);return peerKeys.encryption}})
- const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
- const state={fault:'',requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
+ const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${sector===DataspaceSectors.HealthCare?safe.demoOrganizationUuids.healthCare:safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
+ const state={fault:'',allowCallback:false,communications:[],requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
  async function fetchImpl(url,init){
   assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer synthetic-host-verified-token');assert.equal(init.headers['Content-Type'],'application/x-www-form-urlencoded')
-  const path=new URL(url).pathname;assert.ok([prefix+'/_search',prefix+'/_search-response',prefix+'/_batch',prefix+'/_batch-response'].includes(path),'only fixed Task triage routes')
+  const path=new URL(url).pathname
+  const allowed=[prefix+'/_search',prefix+'/_search-response',prefix+'/_batch',prefix+'/_batch-response']
+  if(state.allowCallback) {
+   const area = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}`
+   allowed.push(...['_batch','_batch-response'].map(action=>`${area}/organization/org.hl7.fhir.api/Communication/${action}`))
+   allowed.push(...['_search','_search-response'].map(action=>`${area}/individual/org.hl7.fhir.api/Communication/${action}`))
+  }
+  assert.ok(allowed.includes(path),'only fixed triage and callback Communication routes')
   const packed=new URLSearchParams(init.body).get('request');assert.ok(packed)
   const opened=await peer.unpackWithContext(packed,{context:peerContext}),message=opened.content
   assert.equal(await crypto.verifyJws(opened.meta.jws.compact,clientSigning),true);assert.equal(message.iss,actorDid);assert.equal(message.aud,providerDid);assert.equal(message.client_id,profile.clientId)
   state.requests.push({path,message});await state.afterReceive?.({path,message})
   if(state.fault==='licence')return new Response(JSON.stringify({error:'employee_licence_inactive'}),{status:403})
   if(state.fault==='conflict'&&path.endsWith('/_batch'))return new Response(JSON.stringify({error:'version_conflict'}),{status:409})
-  if(!path.endsWith('-response')){jobs.set(message.thid,{path,message});if(path.endsWith('/_batch'))state.mutations.push(message);return new Response('{}',{status:202})}
+  if(!path.endsWith('-response')){
+   jobs.set(message.thid,{path,message})
+   if(path.endsWith('/_batch'))state.mutations.push(message)
+   return new Response('{}',{status:202})
+  }
   const job=jobs.get(message.thid);assert.ok(job)
   let body
-  if(job.path.endsWith('/_search')){
+  if(job.path.endsWith('/Communication/_search')){
+   body={data:state.communications.map(resource=>({resource,response:{status:'200'}}))}
+  }else if(job.path.endsWith('/_search')){
    const row=structuredClone(task)
    if(state.fault==='native')row.status='requested'
    if(state.fault==='nested')row.meta.claims[T.For]={reference:'Patient/forged'}
    if(state.fault==='version')delete row.meta.claims['Task.meta.versionId']
    if(state.fault==='owner')row.meta.claims[T.Owner]='Group/foreign'
    body={data:[{resource:row,response:{status:'200'}}]}
-  }else body={data:[{response:{status:'200'}}]}
+  }else body={data:state.fault==='missing_receipt'?[]:[{response:{status:'200'}}]}
   const response={iss:state.fault==='issuer'?`${providerDid}:foreign`:providerDid,aud:state.fault==='audience'?`${actorDid}:foreign`:actorDid,thid:state.fault==='thread'?'unrelated-thread':job.message.thid,body}
   const responsePacked=await peer.packForRecipientWithContext(response,actorDid,{context:peerContext});await state.afterDecrypt?.()
   return new Response(new URLSearchParams({response:responsePacked}).toString(),{status:200})
@@ -182,4 +210,139 @@ test('retains an operational host key outage rather than misclassifying it as lo
  const client=new Client({...s.options,sealer:{seal:s.sealer.seal.bind(s.sealer),unseal:async()=>{throw outage}}})
  await assert.rejects(()=>client.listEmergencyTriageTasks(s.input),error=>error===outage)
  assert.equal(s.state.requests.length,0)
+})
+
+function callbackFixture(s) {
+ const claims = s.task.meta.claims
+ claims[T.Status] = 'accepted'
+ claims[T.Owner] = `PractitionerRole/${clinicalId}`
+ claims[T.GroupIdentifier] = safe.resourceUuid
+ s.state.allowCallback = true
+ const command = { taskReference: `Task/${taskId}`, media: 'audio' }
+ const recipient = {
+  requesterReference: claims[T.Requester], subjectReference: claims[T.For],
+  subjectIdentifier: buildIndividualDidWeb({
+   providerDidWeb: s.profile.providerDid, individualId: safe.demoOrganizationUuids.healthCare,
+  }),
+  recipientActorIdentifier: safe.didWeb,
+ }
+ return { command, recipient }
+}
+
+test('starts a registered healthcare callback for the accepted Task of the exact assignee', async () => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ assert.equal(s.profile.routeContext.sector, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const event = await client.startEmergencyCallback(s.input, command, async binding => {
+  assert.deepEqual(binding, {
+   taskReference: command.taskReference, subjectReference: recipient.subjectReference,
+   requesterReference: recipient.requesterReference, providerDid: s.profile.providerDid, professionalGroupReference: groupReference,
+  })
+  return recipient
+ })
+ assert.equal(event.callerActorIdentifier, s.profile.actorDid)
+ assert.equal(event.recipientActorIdentifier, recipient.recipientActorIdentifier)
+ assert.equal(event.subjectIdentifier, recipient.subjectIdentifier)
+ assert.equal(event.threadId, safe.resourceUuid)
+ assert.equal(event.state, 'ringing')
+ assert.equal(s.state.mutations.length, 1)
+ const mutation = s.state.mutations[0].body.data[0]
+ assert.equal(mutation.request.method, 'POST')
+ assert.equal(mutation.resource.resourceType, 'Communication')
+ const claims = mutation.resource.meta.claims
+ assert.equal(claims[C.Sender], s.profile.actorDid)
+ assert.equal(claims[C.Subject], recipient.subjectIdentifier)
+ assert.equal(claims[C.ContentAttachmentType], PORTAL_RTC_CALL_CONTENT_TYPE)
+ assert.deepEqual(JSON.parse(Buffer.from(claims[C.ContentAttachmentData], 'base64').toString('utf8')), event)
+})
+
+test('declines callback writes for a different assignee, mismatched requester or Task changed during resolution', async () => {
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const claims = s.task.meta.claims
+ claims[T.Owner] = groupReference
+ await assert.rejects(() => client.startEmergencyCallback(s.input, command, async () => { assert.fail('group ownership is insufficient') }), error => error.reason === 'callback_task_owner_required')
+ claims[T.Owner] = `PractitionerRole/${clinicalId}`
+ await assert.rejects(() => client.startEmergencyCallback(s.input, command, async () => ({
+  ...recipient, requesterReference: `RelatedPerson/${safe.demoOrganizationUuids.healthCare}`,
+ })), error => error.reason === 'callback_recipient_binding_invalid')
+ await assert.rejects(() => client.startEmergencyCallback(s.input, command, async () => {
+  claims[T.Status] = 'completed'
+  claims['Task.meta.versionId'] = '8'
+  return recipient
+ }), error => error.reason === 'callback_task_changed')
+ assert.deepEqual(s.state.mutations, [])
+})
+
+test('does not acknowledge a callback without a successful Communication receipt', async () => {
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ s.state.fault = 'missing_receipt'
+ await assert.rejects(() => new (need())(s.options).startEmergencyCallback(s.input, command, async () => recipient),
+  error => error.reason === 'callback_publication_failed' && error.status === 502)
+ assert.equal(s.state.mutations.length, 1)
+})
+
+test('does not publish when Encounter permission is revoked during recipient resolution', async () => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ await assert.rejects(() => new (need())(s.options).startEmergencyCallback(s.input, command, async () => {
+  await s.vault.put(collections.workflowAuthorizations, { ...s.authorization, status: 'inactive' })
+  return recipient
+ }), error => error.reason === 'current_encounter_consent_required')
+ assert.equal(s.state.requests.length, 2)
+ assert.deepEqual(s.state.mutations, [])
+})
+
+function callbackCommunication(event) {
+ const id = `${event.callId}-${event.state}`
+ return { resourceType: 'Communication', id, meta: { claims: {
+  [C.Identifier]: id, [C.Subject]: event.subjectIdentifier, [C.PartOf]: event.threadId,
+  [C.ContentAttachmentType]: PORTAL_RTC_CALL_CONTENT_TYPE,
+  [C.ContentAttachmentData]: Buffer.from(JSON.stringify(event)).toString('base64'),
+ } } }
+}
+
+test('closes the received callback on the exact Task thread and reuses the terminal receipt on retry', async () => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const ringing = await client.startEmergencyCallback(s.input, command, async () => recipient)
+ const received = { ...ringing, state: 'received' }
+ s.state.communications = [callbackCommunication(ringing), callbackCommunication(received)]
+ s.task.meta.claims[T.Status] = 'completed'
+ s.task.meta.claims['Task.meta.versionId'] = '8'
+ const end = { taskReference: command.taskReference, callId: ringing.callId, outcome: 'cancelled' }
+ const completed = await client.endEmergencyCallback(s.input, end, async () => recipient)
+ assert.equal(completed.state, 'completed')
+ assert.equal(completed.threadId, ringing.threadId)
+ assert.equal(completed.recipientActorIdentifier, ringing.recipientActorIdentifier)
+ assert.ok(Date.parse(completed.occurredAt) > Date.parse(received.occurredAt))
+ assert.equal(s.state.mutations.length, 2)
+ const lookup = s.state.requests.find(({path}) => path.endsWith('/Communication/_search'))
+ assert.ok(lookup.path.includes('/individual/'))
+ const parameters = lookup.message.body.entry[0].resource.parameter
+ assert.ok(parameters.some(parameter => parameter.name === 'subject' && parameter.valueString === recipient.subjectIdentifier))
+ s.state.communications.push(callbackCommunication(completed))
+ assert.deepEqual(await client.endEmergencyCallback(s.input, end, async () => recipient), completed)
+ assert.equal(s.state.mutations.length, 2)
+})
+
+test('does not close a callback belonging to another thread or another caller', async () => {
+ const s = await fixture('email', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command, recipient } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const ringing = await client.startEmergencyCallback(s.input, command, async () => recipient)
+ const end = { taskReference: command.taskReference, callId: ringing.callId, outcome: 'missed' }
+ for (const substitution of [
+  { threadId: safe.demoOrganizationUuids.publicSafety },
+  { callerActorIdentifier: safe.didWeb },
+ ]) {
+  s.state.communications = [callbackCommunication({ ...ringing, ...substitution })]
+  await assert.rejects(() => client.endEmergencyCallback(s.input, end, async () => recipient),
+   error => error.reason === 'callback_call_not_found' && error.status === 404)
+ }
+ assert.equal(s.state.mutations.length, 1)
 })
