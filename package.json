@@ -172,6 +172,10 @@
       "types": "./dist/public-offering-catalog-client.d.ts",
       "default": "./dist/public-offering-catalog-client.js"
     },
+    "./registered-emergency-panel-transport": {
+      "types": "./dist/registered-emergency-panel-transport.d.ts",
+      "default": "./dist/registered-emergency-panel-transport.js"
+    },
     "./registered-profile-access": {
       "types": "./dist/registered-profile-access.d.ts",
       "default": "./dist/registered-profile-access.js"
@@ -200,7 +204,7 @@
     "@simplewebauthn/server": "13.3.2",
     "antifraud-data-utils-ts": "0.4.6",
     "express": "4.22.3",
-    "fhir-data-utils-ts": "0.8.4",
+    "fhir-data-utils-ts": "0.8.7",
     "livekit-server-sdk": "2.19.2",
     "sos-data-utils-ts": "0.8.14",
     "sos-sdk-core-ts": "0.8.8",

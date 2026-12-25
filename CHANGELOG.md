@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read and update emergency panel drafts with the registered controller transport. Verify the signed Gateway receipt, selected card, panel definition and revision before returning it to the caller.
+
 - End registered emergency callbacks using the stored call and its exact Task thread. Preserve a confirmed terminal state on retry and deny a call outside the current assignee’s scope.
 
 - Publish the initial emergency callback Communication for the active assignee of a registered Task. Recheck the Task after resolving the recipient and require a successful Gateway receipt.
