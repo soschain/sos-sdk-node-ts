@@ -41,8 +41,10 @@ export function createRegisteredGatewayEmergencyPanelTransport(options: Register
 
 export function createRegisteredGatewayResponderEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {
   const exchange = openEmergencyPanelExchange(options, 'organization')
-  return async ({ subject, panelCode, incidentId }: Readonly<{ subject: string; panelCode: string; incidentId: string }>) => {
-    if (!/^[A-Za-z0-9.-]{1,64}$/u.test(incidentId)) throw new TypeError('emergency_panel_incident_invalid')
+  return async ({ subject, panelCode, incidentId }: Readonly<{ subject: string; panelCode: string; incidentId?: string }>) => {
+    if (incidentId !== undefined && (typeof incidentId !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/u.test(incidentId))) {
+      throw new TypeError('emergency_panel_incident_invalid')
+    }
     const input = { subject, panelCode, operation: { kind: 'read' as const } }
     const body = await exchange(input, incidentId)
     const [entry, ...related] = gatewayResponseEntries(body)

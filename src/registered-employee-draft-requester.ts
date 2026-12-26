@@ -296,7 +296,7 @@ export async function openRegisteredEmployeeEmergencySupport(
  })
  return Object.freeze({
   jurisdiction:routeContext.jurisdiction,
-  readSharedPanels: (subject:string, incidentId:string) => check(async () => {
+  readSharedPanels: (subject:string, incidentId?:string) => check(async () => {
    const results = await Promise.all([...emergencySupportPanels, emergencyActiveDiagnosesPanel]
     .map(({code}) => readPanel({subject,panelCode:code,incidentId})))
    return results.filter(panel => panel !== undefined)
