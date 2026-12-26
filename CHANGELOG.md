@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let the Gateway find the responder's active assignment from the selected card when the portal does not have the exact Task reference.
+
 - Read emergency panels through the registered responder wallet. Bind each signed result to the card, incident and panel, and verify that any returned Condition code is one of the selected diagnoses.
 - Share and withdraw coded emergency panel permissions over the registered controller transport. Confirm the organization, role, jurisdiction and approved panel revision in the signed receipt.
 - Read and update emergency panel drafts with the registered controller transport. Verify the signed Gateway receipt, selected card, panel definition and revision before returning it to the caller.
