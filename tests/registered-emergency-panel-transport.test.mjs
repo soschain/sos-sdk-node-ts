@@ -1,4 +1,4 @@
-// Flow contract: the Gateway binds draft commands and consents to the controller's registered transport. An assigned responder reads only the actively approved card and panel through a signed organization response.
+// Flow contract: the registered controller grants editing or shares an approved revision. A delegated editor uses a signed organization draft request and an assigned responder reads only shared information.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ClaimConsent, CommunicationClaim, ConsentDecisions, ConsentStatuses } from 'fhir-data-utils-ts'
@@ -12,7 +12,7 @@ const subject = `${providerDid}:individual:multibase:z1234`
 const route = { tenantId: example.tenantId, jurisdiction: 'ES', sector: 'health-care' }
 const id = example.resourceUuid
 
-function prepare({ status = 202, revision = 0, claims = {}, resourceType = 'QuestionnaireResponse', empty = false, responder = false } = {}) {
+function prepare({ status = 202, revision = 0, claims = {}, resourceType = 'QuestionnaireResponse', empty = false, responder = false, editor = false } = {}) {
   const requests = []
   let gatewayEnvelope
   const fetchImpl = async (url, init) => {
@@ -37,12 +37,38 @@ function prepare({ status = 202, revision = 0, claims = {}, resourceType = 'Ques
       }] } }
     },
   }
-  const factory = responder ? sdk.createRegisteredGatewayResponderEmergencyPanelTransport : sdk.createRegisteredGatewayEmergencyPanelTransport
+  const factory = editor ? sdk.createRegisteredGatewayEmergencyPanelEditorTransport
+    : responder ? sdk.createRegisteredGatewayResponderEmergencyPanelTransport : sdk.createRegisteredGatewayEmergencyPanelTransport
   const transport = factory({
     baseUrl: example.httpsBaseUrl, route, bearerToken: 'fixture-bearer', providerDid, senderDid, clientId: id, adapter, fetchImpl,
   })
   return { transport, requests }
 }
+
+test('distinguishes an authorized editor draft lookup from responder disclosure', async () => {
+  const { transport, requests } = prepare({ editor: true })
+  const draft = await transport({ subject, panelCode: '93165-9', operation: { kind: 'read' } })
+  assert.equal(draft.revision, 0)
+  assert.match(requests[0].path, /\/organization\/org\.hl7\.fhir\.api\/Communication\/_batch$/u)
+  assert.equal(requests[0].request.body.data[0].resource.meta.claims[CommunicationClaim.Category], 'urn:soschain:emergency-panel-operation|edit-draft')
+  await assert.rejects(transport({ subject, panelCode: '93165-9', operation: { kind: 'set-draft-editor' } }), /delegated/u)
+})
+
+test('returns a controller editor receipt only for the exact selected employee', async () => {
+  const editorDid = `${providerDid}:employee:synthetic:ISCO-08%7C3258`
+  const claims = {
+    [ClaimConsent.subject]: [subject], [ClaimConsent.action]: ['http://loinc.org|93165-9'],
+    [ClaimConsent.category]: ['urn:soschain:emergency-panel-operation|edit-draft'],
+    [ClaimConsent.actorIdentifier]: [editorDid], [ClaimConsent.decision]: [ConsentDecisions.Permit],
+    [ClaimConsent.status]: [ConsentStatuses.Active],
+  }
+  const { transport } = prepare({ resourceType: 'Consent', revision: 1, claims })
+  assert.deepEqual(await transport.setDraftEditor({ subject, panelCode: '93165-9', editorDid, allowed: true }),
+    { state: 'editing-granted' })
+  const wrong = prepare({ resourceType: 'Consent', revision: 1, claims })
+  await assert.rejects(wrong.transport.setDraftEditor({ subject, panelCode: '93165-9', editorDid: `${editorDid}-other`, allowed: true }),
+    /editor_receipt/u)
+})
 
 test('only accepts the empty draft from the exact registered provider and original thread', async () => {
   const { transport, requests } = prepare()

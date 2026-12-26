@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send and verify controller draft-editor decisions and open the separate registered organization transport for delegated emergency panel editing.
+
 - Let the Gateway find the responder's active assignment from the selected card when the portal does not have the exact Task reference.
 
 - Read emergency panels through the registered responder wallet. Bind each signed result to the card, incident and panel, and verify that any returned Condition code is one of the selected diagnoses.

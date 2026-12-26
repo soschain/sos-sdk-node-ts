@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ClaimConsent, CommunicationClaim, ConditionClaim, ConsentDecisions, ConsentStatuses, FhirCodeSystems } from 'fhir-data-utils-ts'
-import { buildEmergencyPanelRequest, type EmergencyPanelRequestInput } from 'sos-sdk-core-ts/emergency-panel-request'
+import { buildEmergencyPanelRequest, emergencyPanelDraftCategory, type EmergencyPanelRequestInput } from 'sos-sdk-core-ts/emergency-panel-request'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
 import {
   decodeEmergencyDiagnosisSelection,
@@ -36,7 +36,37 @@ export function createRegisteredGatewayEmergencyPanelTransport(options: Register
   const readOrSave = async (input: DraftRequest) => parseResponse(await exchange(input), input)
   return Object.assign(readOrSave, {
     changeConsent: async (input: ConsentRequest) => parseConsentReceipt(await exchange(input), input),
+    setDraftEditor: async ({ subject, panelCode, editorDid, allowed }: Readonly<{
+      subject: string; panelCode: string; editorDid: string; allowed: boolean
+    }>) => {
+      const operation = { kind: 'set-draft-editor' as const, editorDid, allowed }
+      const body = await exchange({ subject, panelCode, operation })
+      const [entry, extra] = gatewayResponseEntries(body)
+      const resource = entry?.resource as { resourceType?: string; meta?: { claims?: Record<string, unknown> } } | undefined
+      const receipt = entry?.response as { status?: unknown; etag?: string } | undefined
+      const expected = {
+        [ClaimConsent.subject]: subject,
+        [ClaimConsent.action]: `${FhirCodeSystems.Loinc}|${panelCode}`,
+        [ClaimConsent.category]: emergencyPanelDraftCategory,
+        [ClaimConsent.actorIdentifier]: editorDid,
+        [ClaimConsent.decision]: allowed ? ConsentDecisions.Permit : ConsentDecisions.Deny,
+        [ClaimConsent.status]: allowed ? ConsentStatuses.Active : ConsentStatuses.Inactive,
+      }
+      if (!entry || extra || entry.type !== 'Consent' || resource?.resourceType !== 'Consent'
+        || receipt?.status !== '200' || !/^W\/"[1-9][0-9]*"$/u.test(receipt.etag ?? '')
+        || Object.entries(expected).some(([key, value]) => {
+          const actual = resource.meta?.claims?.[key]
+          return !Array.isArray(actual) || actual.length !== 1 || actual[0] !== value
+        })) throw new Error('emergency_panel_editor_receipt_invalid')
+      return { state: allowed ? 'editing-granted' as const : 'editing-withdrawn' as const }
+    },
   })
+}
+
+export function createRegisteredGatewayEmergencyPanelEditorTransport(options: RegisteredEmergencyPanelTransportOptions) {
+  if (options.route.sector !== 'health-care') throw new TypeError('emergency_panel_editor_provider_invalid')
+  const exchange = openEmergencyPanelExchange(options, 'organization')
+  return async (input: DraftRequest) => parseResponse(await exchange({ ...input, mode: 'delegated-draft' }), input)
 }
 
 export function createRegisteredGatewayResponderEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {

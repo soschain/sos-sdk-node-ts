@@ -21,7 +21,7 @@ import {CommunicationRequestClaim,DocumentReferenceClaim} from 'fhir-data-utils-
 import {assertPublicNotificationDatasetName,PublicAlertOperationalClaim} from 'sos-data-utils-ts/public-notifications'
 import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
 import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
-import {createRegisteredGatewayResponderEmergencyPanelTransport} from './registered-emergency-panel-transport.js'
+import {createRegisteredGatewayEmergencyPanelEditorTransport,createRegisteredGatewayResponderEmergencyPanelTransport} from './registered-emergency-panel-transport.js'
 import {emergencyActiveDiagnosesPanel,emergencySupportPanels} from 'sos-data-utils-ts/emergency-questionnaire'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import type {PortableProfessionalProvider} from './portable-professional-evidence.js'
@@ -301,6 +301,23 @@ export async function openRegisteredEmployeeEmergencySupport(
     .map(({code}) => readPanel({subject,panelCode:code,incidentId})))
    return results.filter(panel => panel !== undefined)
   }),
+ })
+}
+
+/** Opens the organization transport for a clinician's controller-delegated draft operations. */
+export async function openRegisteredEmployeeEmergencyPanelEditor(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+){
+ const {identity,check,providerDid,routeContext,gatewayBaseUrl,gateway,secureTransportAdapter} =
+  await openRegisteredEmployeeTransport(options,input,undefined,'registered_emergency_panel_editor')
+ const edit = createRegisteredGatewayEmergencyPanelEditorTransport({
+  baseUrl:gatewayBaseUrl,route:routeContext,bearerToken:input.idToken,providerDid,
+  senderDid:identity.actorDid,clientId:identity.clientId,adapter:secureTransportAdapter,
+  appInfo:gateway.appInfo,fetchImpl:options.fetchImpl,
+ })
+ return Object.freeze({
+  editDraft:(operation:Parameters<typeof edit>[0])=>check(()=>edit(operation)),
+  readEditorIdentity:()=>check(async()=>identity.actorDid),
  })
 }
 
