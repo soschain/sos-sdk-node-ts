@@ -31,6 +31,38 @@ export type RegisteredEmergencyPanelTransportOptions = Readonly<{
   fetchImpl?: typeof fetch
 }>
 
+export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
+  baseUrl: string
+  token: string
+  sender: string
+  scopeKey: string
+  generationId: string
+  expiresAt: number
+  fetchImpl?: typeof fetch
+}>) {
+  const url = URL.parse(options.baseUrl)
+  const loopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (!url || (url.protocol !== 'https:' && !loopback) || url.username || url.password || url.search || url.hash
+    || url.pathname !== '/' || !/^[A-Za-z0-9._~+/=-]{32,}$/u.test(options.token)) {
+    throw new Error('demo_emergency_panel_gateway_invalid')
+  }
+  const endpoint = new URL('/api/internal/demo/emergency-panels', url)
+  const { sender, scopeKey, generationId, expiresAt, fetchImpl = fetch } = options
+  return async (input: DraftRequest) => {
+    getEmergencySupportQuestionnaire(input.panelCode)
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ scopeKey, generationId, expiresAt,
+        communication: buildEmergencyPanelRequest({ ...input, sender }).body }),
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) throw Object.assign(new Error('demo_emergency_panel_gateway_failed'), { status: response.status })
+    const { revision, resource } = await response.json() as { revision?: unknown; resource?: DraftResponseResource }
+    return validateDraftReceipt(resource, revision, input)
+  }
+}
+
 export function createRegisteredGatewayEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {
   const exchange = openEmergencyPanelExchange(options, GatewayRouteSections.Individual)
   const readOrSave = async (input: DraftRequest) => parseResponse(await exchange(input), input)
@@ -181,15 +213,23 @@ function parseConsentReceipt(body: unknown, { subject, panelCode, operation }: C
   return { state: 'shared' as const, panelRevision: operation.revision }
 }
 
-function parseResponse(body: unknown, { subject, panelCode, operation }: DraftRequest) {
+type DraftResponseResource = { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } }
+
+function parseResponse(body: unknown, input: DraftRequest) {
   const [entry, extra] = gatewayResponseEntries(body)
-  const resource = entry?.resource as { resourceType?: string; id?: string; meta?: {claims?: Record<string, unknown>} } | undefined
   const response = entry?.response as { status?: unknown; etag?: string } | undefined
-  const revision = Number(/^W\/"(0|[1-9][0-9]*)"$/u.exec(response?.etag ?? '')?.[1])
+  if (!entry || extra || entry.type !== 'QuestionnaireResponse' || response?.status !== '200') {
+    throw new Error('emergency_panel_response_invalid')
+  }
+  const revision = Number(/^W\/"(0|[1-9][0-9]*)"$/u.exec(response.etag ?? '')?.[1])
+  return validateDraftReceipt(entry.resource as DraftResponseResource | undefined, revision, input)
+}
+
+function validateDraftReceipt(resource: DraftResponseResource | undefined, revision: unknown, { subject, panelCode, operation }: DraftRequest) {
   const claims = resource?.meta?.claims
-  if (!entry || extra || entry.type !== 'QuestionnaireResponse' || response?.status !== '200'
-    || resource?.resourceType !== 'QuestionnaireResponse' || !resource.id || !/^[A-Za-z0-9.-]{1,64}$/u.test(resource.id)
-    || !Number.isSafeInteger(revision) || !claims || typeof claims !== 'object' || Array.isArray(claims)) {
+  if (resource?.resourceType !== 'QuestionnaireResponse' || !resource.id || !/^[A-Za-z0-9.-]{1,64}$/u.test(resource.id)
+    || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 || !claims
+    || typeof claims !== 'object' || Array.isArray(claims)) {
     throw new Error('emergency_panel_response_invalid')
   }
   const flat: Record<string, string> = Object.create(null)

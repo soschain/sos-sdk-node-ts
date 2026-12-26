@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send Personal Demo emergency panel drafts to the Gateway with the common Communication batch builder and checked panel receipts.
+
 - Send and verify controller draft-editor decisions and open the separate registered organization transport for delegated emergency panel editing.
 
 - Let the Gateway find the responder's active assignment from the selected card when the portal does not have the exact Task reference.

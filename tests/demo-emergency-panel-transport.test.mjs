@@ -1,0 +1,36 @@
+// Flow contract: the Demo SDK sends the shared Communication command to the configured Gateway and accepts only the matching coded receipt.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { CommunicationClaim } from 'fhir-data-utils-ts'
+import { emergencySupportPanels } from 'sos-data-utils-ts/emergency-questionnaire'
+import { createDemoGatewayEmergencyPanelTransport } from '../dist/registered-emergency-panel-transport.js'
+
+test('submits a scoped draft read and rejects malformed or foreign write receipts', async () => {
+  const token = randomBytes(32).toString('base64url')
+  const sender = `urn:uuid:${randomUUID()}`
+  const scopeKey = 'test/demo/soschain/demo-soschain'
+  const generationId = randomUUID()
+  const expiresAt = Date.now() + 60_000
+  const baseUrl = 'http://127.0.0.1:3010'
+  const subject = `urn:uuid:${randomUUID()}`
+  const panelCode = emergencySupportPanels[0].code
+  const resource = { id: randomUUID(), resourceType: 'QuestionnaireResponse', meta: { claims: {} } }
+  let revision = 0
+  const send = createDemoGatewayEmergencyPanelTransport({ baseUrl, token, sender, scopeKey, generationId, expiresAt,
+    fetchImpl: async (url, request) => {
+      assert.equal(url.href, `${baseUrl}/api/internal/demo/emergency-panels`)
+      assert.equal(request.redirect, 'error')
+      assert.equal(request.headers.authorization, `Bearer ${token}`)
+      const sent = JSON.parse(request.body)
+      assert.equal(sent.scopeKey, scopeKey)
+      assert.equal(sent.generationId, generationId)
+      assert.equal(sent.expiresAt, expiresAt)
+      assert.equal(sent.communication.data[0].resource.meta.claims[CommunicationClaim.Subject], subject)
+      return Response.json({ revision, resource })
+    },
+  })
+  await assert.deepEqual(await send({ subject, panelCode, operation: { kind: 'read' } }), { revision: 0, resource })
+  revision = 1
+  await assert.rejects(send({ subject, panelCode, operation: { kind: 'write', revision: 0, resource } }), /emergency_panel_response_subject_invalid/u)
+})
