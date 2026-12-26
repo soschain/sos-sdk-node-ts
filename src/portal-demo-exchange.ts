@@ -202,7 +202,7 @@ export class PortalDemoExchange {
 }
 
 /** These fields are supplied only by the authenticated peer BFF after resolving its protected profile. */
-export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;publicDonationNoticeWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext;threadAuthorReference?:string}>
+export type PortalDemoCareParticipant=PortalDemoParticipant & Readonly<{profileId?:string;profileExpiresAt?:number;organizationReference?:string;organizationSpaceKey?:string;sector?:string;departmentId?:string;encounterWrite?:boolean;schedulingWrite?:boolean;emergencyPanelDraftWrite?:boolean;publicDonationNoticeWrite?:boolean;subjectRegistrationCapability?:OrganizationSubjectRegisterCapability;verifiedEmail?:string;verifiedPhone?:string;roleClaim?:string;installationRegistrationId?:string;installationGeneration?:number;clinicalAuthorization?:PortalDemoClinicalAuthorContext;patientDeviceAuthorization?:PortalDemoClinicalAuthorContext;threadAuthorReference?:string}>
 
 /** BFF-only input: callers derive the account identifier from verified authentication, never a form field. */
 export function derivePortalDemoOrganizationIdentity(scopeKey:string,accountIdentifier:string,sector:string){
@@ -289,7 +289,15 @@ type PortalDemoEmergencyPanelReadProvider=(input:Readonly<{
   scope:DemoWorkspaceScope; subjectIdentifier:string; participant:PortalDemoCareParticipant; taskReference:string
 }>)=>Promise<readonly PortalDemoSharedEmergencyPanel[]>
 
-export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;donationNoticeProvider?:PortalDemoDonationNoticeProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider;emergencyPanelReadProvider?:PortalDemoEmergencyPanelReadProvider}>) {
+export type PortalDemoEmergencyPanelDraft = Readonly<{revision:number;responseId:string;answers:Readonly<Record<string,string>>}>
+export type PortalDemoEmergencyPanelDraftCommand = Readonly<{
+  panelCode:string; update?:Readonly<{revision:number;responseId:string;answers:Readonly<Record<string,string>>}>
+}>
+type PortalDemoEmergencyPanelDraftProvider=(input:Readonly<{
+  scope:DemoWorkspaceScope; subjectIdentifier:string; participant:PortalDemoCareParticipant; command:unknown
+}>)=>Promise<PortalDemoEmergencyPanelDraft>
+
+export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;donationNoticeProvider?:PortalDemoDonationNoticeProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider;emergencyPanelReadProvider?:PortalDemoEmergencyPanelReadProvider;emergencyPanelDraftProvider?:PortalDemoEmergencyPanelDraftProvider}>) {
   const authorized=serviceCredential(options.bearer)
   collections(options.scope)
   return async(request:Request):Promise<Response>=>{
@@ -381,6 +389,17 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
           return Response.json({result:{kind:'request',claims:result.claims.find(claims=>claims[ClaimConsent.identifier]===operation.claims[ClaimConsent.identifier])}})
         }
         throw new TypeError('consent_request_invalid')
+      }
+      if(body.operation==='editEmergencyPanelDraft'){
+        const headers={'cache-control':'private, no-store'}
+        if(!options.emergencyPanelDraftProvider)return Response.json({error:'demo_emergency_panel_unavailable'},{status:503,headers})
+        const {subjectIdentifier,participant,command}=body
+        if(typeof subjectIdentifier!=='string'||!subjectIdentifier||typeof participant?.actorIdentifier!=='string'||!participant.actorIdentifier) {
+          throw new TypeError('demo_emergency_panel_request_invalid')
+        }
+        validateVerifiedPhone(participant.verifiedPhone)
+        const result=await options.emergencyPanelDraftProvider({scope:options.scope,subjectIdentifier,participant,command})
+        return Response.json({result},{headers})
       }
       if(body.operation==='readEmergencyPanels'){
         const headers={'cache-control':'private, no-store'}
@@ -498,6 +517,16 @@ export class PortalDemoExchangeClient {
   }
   listEvents(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoParticipant):Promise<PortalRtcCallEvent[]> {return this.call({operation:'listEvents',scope,subjectIdentifier,participant})}
   async submitEvent(scope:DemoWorkspaceScope,event:PortalRtcCallEvent,participant:PortalDemoParticipant):Promise<void> {await this.call({operation:'submitEvent',scope,event,participant})}
+  async editEmergencyPanelDraft(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,command:PortalDemoEmergencyPanelDraftCommand){
+    const result=await this.call<PortalDemoEmergencyPanelDraft>({operation:'editEmergencyPanelDraft',scope,subjectIdentifier,participant,command})
+    if(!result||typeof result.responseId!=='string'||!Number.isSafeInteger(result.revision)||result.revision<0
+      ||!result.answers||typeof result.answers!=='object'||Array.isArray(result.answers)
+      ||command.update&&(result.responseId!==command.update.responseId||result.revision!==command.update.revision+1)){
+      throw new TypeError('demo_emergency_panel_response_invalid')
+    }
+    encodeEmergencySupportAnswers(command.panelCode,subjectIdentifier,result.answers)
+    return result
+  }
   async readEmergencyPanels(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,taskReference:string){
     const result=await this.call<readonly PortalDemoSharedEmergencyPanel[]>({operation:'readEmergencyPanels',scope,subjectIdentifier,participant,taskReference})
     if(!Array.isArray(result)||new Set(result.map(panel=>panel?.code)).size!==result.length)throw new TypeError('demo_emergency_panel_response_invalid')

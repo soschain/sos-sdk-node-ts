@@ -37,6 +37,12 @@ export type DemoEmergencyPanelAssignment = Readonly<{
   audience: Readonly<{ organizationDid: string; jurisdiction: string; role: EmergencyProfessionalRoleId }>
 }>
 
+export function demoEmergencyPanelEditorDid(organizationDid: string, actorIdentifier: string) {
+  const actorId = /^urn:uuid:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/u.exec(actorIdentifier)?.[1]
+  if (!actorId || !/^did:web:[^\s/?#]{1,400}$/u.test(organizationDid)) throw new TypeError('demo_emergency_panel_editor_invalid')
+  return `${organizationDid}:employee:${actorId}`
+}
+
 export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
   baseUrl: string
   token: string
@@ -54,12 +60,14 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
   }
   const endpoint = new URL('/api/internal/demo/emergency-panels', url)
   const { sender, scopeKey, generationId, expiresAt, fetchImpl = fetch } = options
-  async function exchange(input: DraftRequest | ConsentRequest, assignment?: DemoEmergencyPanelAssignment) {
+  async function exchange(input: EmergencyPanelOperation, authority?: Readonly<{
+    assignment?: DemoEmergencyPanelAssignment; editorDid?: string
+  }>) {
     getEmergencySupportQuestionnaire(input.panelCode)
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ scopeKey, generationId, expiresAt, ...(assignment && { assignment }),
+      body: JSON.stringify({ scopeKey, generationId, expiresAt, ...authority,
         communication: buildEmergencyPanelRequest({ ...input, sender }).body }),
       cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
     })
@@ -79,9 +87,20 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
       }
       return validateConsentReceipt(result.resource, input)
     },
+    setDraftEditor: async ({ subject, panelCode, editorDid, allowed }: DraftEditorGrant) => {
+      const result = await exchange({ subject, panelCode, operation: { kind: 'set-draft-editor', editorDid, allowed } })
+      if (typeof result?.revision !== 'number' || !Number.isSafeInteger(result.revision) || result.revision < 1) {
+        throw new Error('emergency_panel_editor_receipt_invalid')
+      }
+      return validateDraftEditorReceipt(result.resource, { subject, panelCode, editorDid, allowed })
+    },
+    editDraft: async ({ editorDid, ...input }: DraftRequest & Readonly<{ editorDid: string }>) => {
+      const result = await exchange({ ...input, mode: 'delegated-draft' }, { editorDid })
+      return validateDraftReceipt(result?.resource, result?.revision, input)
+    },
     readShared: async ({ subject, panelCode, assignment }: Readonly<{ subject: string; panelCode: string; assignment: DemoEmergencyPanelAssignment }>) => {
       const input = { subject, panelCode, operation: { kind: 'read' as const } }
-      const result = await exchange(input, assignment)
+      const result = await exchange(input, { assignment })
       if (result === null) return undefined
       const receipt = validateDraftReceipt(result.resource, result.revision, input)
       if (!receipt.revision) throw new Error('demo_emergency_panel_shared_revision_required')
@@ -95,29 +114,15 @@ export function createRegisteredGatewayEmergencyPanelTransport(options: Register
   const readOrSave = async (input: DraftRequest) => parseResponse(await exchange(input), input)
   return Object.assign(readOrSave, {
     changeConsent: async (input: ConsentRequest) => parseConsentReceipt(await exchange(input), input),
-    setDraftEditor: async ({ subject, panelCode, editorDid, allowed }: Readonly<{
-      subject: string; panelCode: string; editorDid: string; allowed: boolean
-    }>) => {
+    setDraftEditor: async ({ subject, panelCode, editorDid, allowed }: DraftEditorGrant) => {
       const operation = { kind: 'set-draft-editor' as const, editorDid, allowed }
       const body = await exchange({ subject, panelCode, operation })
       const [entry, extra] = gatewayResponseEntries(body)
-      const resource = entry?.resource as { resourceType?: string; meta?: { claims?: Record<string, unknown> } } | undefined
       const receipt = entry?.response as { status?: unknown; etag?: string } | undefined
-      const expected = {
-        [ClaimConsent.subject]: subject,
-        [ClaimConsent.action]: `${FhirCodeSystems.Loinc}|${panelCode}`,
-        [ClaimConsent.category]: emergencyPanelDraftCategory,
-        [ClaimConsent.actorIdentifier]: editorDid,
-        [ClaimConsent.decision]: allowed ? ConsentDecisions.Permit : ConsentDecisions.Deny,
-        [ClaimConsent.status]: allowed ? ConsentStatuses.Active : ConsentStatuses.Inactive,
+      if (!entry || extra || entry.type !== 'Consent' || receipt?.status !== '200' || !/^W\/"[1-9][0-9]*"$/u.test(receipt.etag ?? '')) {
+        throw new Error('emergency_panel_editor_receipt_invalid')
       }
-      if (!entry || extra || entry.type !== 'Consent' || resource?.resourceType !== 'Consent'
-        || receipt?.status !== '200' || !/^W\/"[1-9][0-9]*"$/u.test(receipt.etag ?? '')
-        || Object.entries(expected).some(([key, value]) => {
-          const actual = resource.meta?.claims?.[key]
-          return !Array.isArray(actual) || actual.length !== 1 || actual[0] !== value
-        })) throw new Error('emergency_panel_editor_receipt_invalid')
-      return { state: allowed ? 'editing-granted' as const : 'editing-withdrawn' as const }
+      return validateDraftEditorReceipt(entry.resource as DraftResponseResource | undefined, { subject, panelCode, editorDid, allowed })
     },
   })
 }
@@ -244,6 +249,24 @@ function validateConsentReceipt(receipt: DraftResponseResource | undefined, { su
   if (!matched || Number(matched[1]) !== operation.revision || !Array.isArray(meaning)
     || meaning.length !== 1 || meaning[0] !== 'instance') throw invalid()
   return { state: 'shared' as const, panelRevision: operation.revision }
+}
+
+type DraftEditorGrant = Readonly<{ subject: string; panelCode: string; editorDid: string; allowed: boolean }>
+
+function validateDraftEditorReceipt(resource: DraftResponseResource | undefined, { subject, panelCode, editorDid, allowed }: DraftEditorGrant) {
+  const expected = {
+    [ClaimConsent.subject]: subject,
+    [ClaimConsent.action]: `${FhirCodeSystems.Loinc}|${panelCode}`,
+    [ClaimConsent.category]: emergencyPanelDraftCategory,
+    [ClaimConsent.actorIdentifier]: editorDid,
+    [ClaimConsent.decision]: allowed ? ConsentDecisions.Permit : ConsentDecisions.Deny,
+    [ClaimConsent.status]: allowed ? ConsentStatuses.Active : ConsentStatuses.Inactive,
+  }
+  if (resource?.resourceType !== 'Consent' || Object.entries(expected).some(([key, value]) => {
+    const actual = resource.meta?.claims?.[key]
+    return !Array.isArray(actual) || actual.length !== 1 || actual[0] !== value
+  })) throw new Error('emergency_panel_editor_receipt_invalid')
+  return { state: allowed ? 'editing-granted' as const : 'editing-withdrawn' as const }
 }
 
 type DraftResponseResource = { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } }
