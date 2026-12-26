@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read emergency panels through the registered responder wallet. Bind each signed result to the card, incident and panel, and verify that any returned Condition code is one of the selected diagnoses.
+- Share and withdraw coded emergency panel permissions over the registered controller transport. Confirm the organization, role, jurisdiction and approved panel revision in the signed receipt.
 - Read and update emergency panel drafts with the registered controller transport. Verify the signed Gateway receipt, selected card, panel definition and revision before returning it to the caller.
 
 - End registered emergency callbacks using the stored call and its exact Task thread. Preserve a confirmed terminal state on retry and deny a call outside the current assignee’s scope.

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { ClaimConsent, CommunicationClaim, ConditionClaim, ConsentDecisions, ConsentStatuses, FhirCodeSystems } from 'fhir-data-utils-ts'
 import { buildEmergencyPanelRequest, type EmergencyPanelRequestInput } from 'sos-sdk-core-ts/emergency-panel-request'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
 import {
@@ -12,6 +13,12 @@ import type { AppInfo, RouteContext } from 'sos-data-utils-ts/gateway-transport-
 import { gatewayResponseEntries, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 
 type EmergencyPanelOperation = Omit<EmergencyPanelRequestInput, 'sender'>
+type DraftRequest = Omit<EmergencyPanelOperation, 'operation'> & {
+  operation: Extract<EmergencyPanelOperation['operation'], { kind: 'read' | 'write' }>
+}
+type ConsentRequest = Omit<EmergencyPanelOperation, 'operation'> & {
+  operation: Extract<EmergencyPanelOperation['operation'], { kind: 'approve' | 'withdraw' }>
+}
 export type RegisteredEmergencyPanelTransportOptions = Readonly<{
   baseUrl: string
   route: RouteContext
@@ -25,6 +32,51 @@ export type RegisteredEmergencyPanelTransportOptions = Readonly<{
 }>
 
 export function createRegisteredGatewayEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {
+  const exchange = openEmergencyPanelExchange(options, GatewayRouteSections.Individual)
+  const readOrSave = async (input: DraftRequest) => parseResponse(await exchange(input), input)
+  return Object.assign(readOrSave, {
+    changeConsent: async (input: ConsentRequest) => parseConsentReceipt(await exchange(input), input),
+  })
+}
+
+export function createRegisteredGatewayResponderEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {
+  const exchange = openEmergencyPanelExchange(options, 'organization')
+  return async ({ subject, panelCode, incidentId }: Readonly<{ subject: string; panelCode: string; incidentId: string }>) => {
+    if (!/^[A-Za-z0-9.-]{1,64}$/u.test(incidentId)) throw new TypeError('emergency_panel_incident_invalid')
+    const input = { subject, panelCode, operation: { kind: 'read' as const } }
+    const body = await exchange(input, incidentId)
+    const [entry, ...related] = gatewayResponseEntries(body)
+    if (!entry) {
+      const data = (body as { body?: { data?: unknown } } | undefined)?.body?.data
+      if (Array.isArray(data) && data.length === 0) return undefined
+      throw new Error('emergency_panel_response_invalid')
+    }
+    const snapshot = parseResponse({ data: [entry] }, input)
+    if (snapshot.revision === 0) throw new Error('emergency_panel_unapproved_response')
+    const flat = Object.fromEntries(Object.entries(snapshot.resource.meta.claims).map(([name, [value]]) => [name, value]))
+    if (panelCode !== emergencyActiveDiagnosesPanel.code) {
+      if (related.length) throw new Error('emergency_panel_response_invalid')
+      return { code: panelCode, answers: decodeEmergencySupportAnswers(panelCode, subject, flat) }
+    }
+    const references = decodeEmergencyDiagnosisSelection(subject, flat)
+    const diagnoses = related.map((row, index) => {
+      const resource = row.resource as { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } } | undefined
+      const reference = `Condition/${resource?.id}`
+      const claims = resource?.meta?.claims
+      const codes = claims?.[ConditionClaim.Code]
+      if (row.type !== 'Condition' || resource?.resourceType !== 'Condition' || reference !== references[index]
+        || !claims || Object.keys(claims).length !== 1 || !Array.isArray(codes)
+        || codes.length !== 1 || typeof codes[0] !== 'string' || !codes[0]) {
+        throw new Error('emergency_panel_diagnosis_receipt_invalid')
+      }
+      return { reference, code: codes[0] }
+    })
+    if (diagnoses.length !== references.length) throw new Error('emergency_panel_diagnosis_receipt_invalid')
+    return { code: panelCode, diagnoses }
+  }
+}
+
+function openEmergencyPanelExchange(options: RegisteredEmergencyPanelTransportOptions, section: 'individual' | 'organization') {
   const { route, providerDid, senderDid, clientId, adapter } = options
   const url = URL.parse(options.baseUrl)
   const loopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -35,31 +87,69 @@ export function createRegisteredGatewayEmergencyPanelTransport(options: Register
     throw new TypeError('emergency_panel_registered_provider_invalid')
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(route.tenantId) || !/^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/u.test(route.jurisdiction)
-    || route.sector !== 'health-care') {
+    || !/^[a-z][a-z0-9-]*$/u.test(route.sector)
+    || (section === 'individual' && route.sector !== 'health-care')) {
     throw new TypeError('emergency_panel_provider_route_invalid')
   }
-  const path = buildTenantResourceActionPath({ ...route, version: 'v1', section: GatewayRouteSections.Individual,
+  const path = buildTenantResourceActionPath({ ...route, version: 'v1', section,
     format: GatewayRouteFormats.FhirApi, resourceType: 'Communication', action: '_batch' })
   const statusError = (status: number) => Object.assign(new Error('emergency_panel_provider_request_failed'), { status })
   const transport = new RegisteredGatewayTransport({
     baseUrl: url.href.replace(/\/+$/u, ''), bearerToken: options.bearerToken, appInfo: options.appInfo, fetchImpl: options.fetchImpl,
     secureTransportAdapter: adapter, errorPrefix: 'emergency_panel', submitError: statusError,
   })
-  return async (input: EmergencyPanelOperation) => {
-    if (!input.subject.startsWith(`${providerDid}:individual:`)) throw new TypeError('emergency_panel_subject_provider_invalid')
+  return async (input: EmergencyPanelOperation, incidentId?: string) => {
+    if (section === 'individual' ? !input.subject.startsWith(`${providerDid}:individual:`)
+      : !/^did:web:[^\s/?#]+:individual:multibase:[^\s/?#]+$/u.test(input.subject)) {
+      throw new TypeError('emergency_panel_subject_provider_invalid')
+    }
     getEmergencySupportQuestionnaire(input.panelCode)
     const request = {
       ...buildEmergencyPanelRequest({ ...input, sender: senderDid }), type: 'application/didcomm-plain+json',
       iss: senderDid, aud: providerDid, client_id: clientId, jti: randomUUID(), thid: randomUUID(),
     }
+    if (incidentId) Object.assign(request.body.data[0].resource.meta.claims, { [CommunicationClaim.About]: `Task/${incidentId}` })
     const submit = await transport.post(path, request)
     if (submit.status !== 202) throw statusError(submit.status)
-    const poll = await transport.poll(path, request, providerDid, { intervalMs: 125, timeoutMs: 10000 })
-    return parseResponse(poll.body, input)
+    return (await transport.poll(path, request, providerDid, { intervalMs: 125, timeoutMs: 10000 })).body
   }
 }
 
-function parseResponse(body: unknown, { subject, panelCode, operation }: EmergencyPanelOperation) {
+function parseConsentReceipt(body: unknown, { subject, panelCode, operation }: ConsentRequest) {
+  const [entry, extra] = gatewayResponseEntries(body)
+  const receipt = entry?.resource as { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } } | undefined
+  const response = entry?.response as { status?: unknown; etag?: string } | undefined
+  const claims = receipt?.meta?.claims
+  const { organizationDid, jurisdiction, roleClaim } = operation.audience
+  const location = `urn:iso:${jurisdiction.includes('-') ? '3166-2' : '3166'}:${jurisdiction}`
+  const sharing = operation.kind === 'approve'
+  const expected = {
+    [ClaimConsent.subject]: [subject],
+    [ClaimConsent.action]: [`${FhirCodeSystems.Loinc}|${panelCode}`],
+    [ClaimConsent.actorIdentifier]: [organizationDid, location],
+    [ClaimConsent.actorRole]: [roleClaim],
+    [ClaimConsent.decision]: [sharing ? ConsentDecisions.Permit : ConsentDecisions.Deny],
+    [ClaimConsent.status]: [sharing ? ConsentStatuses.Active : ConsentStatuses.Inactive],
+  }
+  const invalid = () => new Error('emergency_panel_consent_receipt_invalid')
+  if (!entry || extra || entry.type !== 'Consent' || response?.status !== '200'
+    || !/^W\/"[1-9][0-9]*"$/u.test(response.etag ?? '') || receipt?.resourceType !== 'Consent'
+    || !/^[A-Za-z0-9.-]{1,64}$/u.test(receipt.id ?? '') || !claims
+    || Object.entries(expected).some(([name, values]) => {
+      const actual = claims[name]
+      return !Array.isArray(actual) || actual.length !== values.length || actual.some((value, index) => value !== values[index])
+    })) throw invalid()
+  if (operation.kind === 'withdraw') return { state: 'withdrawn' as const }
+  const ref = claims['Consent.provision.data[0].reference.reference']
+  const meaning = claims['Consent.provision.data[0].meaning']
+  const matched = Array.isArray(ref) && ref.length === 1 && typeof ref[0] === 'string'
+    && /^QuestionnaireResponse\/[A-Za-z0-9.-]{1,64}\/_history\/([1-9][0-9]*)$/u.exec(ref[0])
+  if (!matched || Number(matched[1]) !== operation.revision || !Array.isArray(meaning)
+    || meaning.length !== 1 || meaning[0] !== 'instance') throw invalid()
+  return { state: 'shared' as const, panelRevision: operation.revision }
+}
+
+function parseResponse(body: unknown, { subject, panelCode, operation }: DraftRequest) {
   const [entry, extra] = gatewayResponseEntries(body)
   const resource = entry?.resource as { resourceType?: string; id?: string; meta?: {claims?: Record<string, unknown>} } | undefined
   const response = entry?.response as { status?: unknown; etag?: string } | undefined
