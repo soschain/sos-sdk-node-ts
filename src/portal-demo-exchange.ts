@@ -2,6 +2,7 @@ import {
   humanDonationNotificationTopics, normalizeNotificationComposerDraft,
   type NotificationComposerDraft, type PublicNotificationRecord,
 } from 'sos-data-utils-ts/public-notifications'
+import {encodeEmergencySupportAnswers} from 'sos-data-utils-ts/emergency-questionnaire'
 import type {PortalDemoClinicalAuthorContext} from './portal-demo-clinical-author-context.js'
 import {SOSCHAIN_DEMO_ORGANIZATIONS,SOSCHAIN_PROFESSIONAL_DEMO_PROFILES} from 'sos-data-utils-ts/portal-access-profiles'
 import {normalizeConsentTarget} from 'sos-data-utils-ts/consent-coverage'
@@ -283,7 +284,12 @@ export type PortalDemoSubjectAgeReviewProvider=(input:Readonly<{
 const EVIDENCE_TRANSFER_HEADER='x-portal-evidence-transfer'
 // Each file rounds independently; reserve separate bounded JSON/metadata overhead.
 const EVIDENCE_TRANSFER_LIMIT=PendingSubjectEvidencePolicy.maxFiles*4*Math.ceil(PendingSubjectEvidencePolicy.maxFileBytes/3)+64*1024
-export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;donationNoticeProvider?:PortalDemoDonationNoticeProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider}>) {
+export type PortalDemoSharedEmergencyPanel = Readonly<{ code:string; answers:Readonly<Record<string,string>> }>
+type PortalDemoEmergencyPanelReadProvider=(input:Readonly<{
+  scope:DemoWorkspaceScope; subjectIdentifier:string; participant:PortalDemoCareParticipant; taskReference:string
+}>)=>Promise<readonly PortalDemoSharedEmergencyPanel[]>
+
+export function createPortalDemoExchangeHandler(options:Readonly<{exchange:PortalDemoExchange;scope:DemoWorkspaceScope;bearer:string;careProviderFactory?:PortalDemoCareProviderFactory;clinicalDocumentProviderFactory?:PortalDemoClinicalDocumentProviderFactory;careInboxProvider?:PortalDemoCareInboxProvider;consentProviderFactory?:PortalDemoConsentProviderFactory;catalogProvider?:PortalDemoCatalogProvider;donationNoticeProvider?:PortalDemoDonationNoticeProvider;registrationProvider?:PortalDemoRegistrationProvider;registrationReadProvider?:PortalDemoRegistrationReadProvider;subjectEvidenceProvider?:PortalDemoSubjectEvidenceProvider;subjectAgeReviewProvider?:PortalDemoSubjectAgeReviewProvider;patientDeviceProviderFactory?:PortalDemoPatientDeviceProviderFactory;patientDeviceObservationProvider?:PortalDemoPatientDeviceObservationProvider;patientDeviceEmergencyProvider?:PortalDemoPatientDeviceEmergencyProvider;emergencyPanelReadProvider?:PortalDemoEmergencyPanelReadProvider}>) {
   const authorized=serviceCredential(options.bearer)
   collections(options.scope)
   return async(request:Request):Promise<Response>=>{
@@ -294,7 +300,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
       const declaredLength=request.headers.get('content-length')
       if(evidenceTransfer&&declaredLength!==null&&(!/^\d+$/u.test(declaredLength)||Number(declaredLength)>EVIDENCE_TRANSFER_LIMIT))return Response.json({error:'subject_registration_evidence_too_large'},{status:413})
       const text=evidenceTransfer?await boundedEvidenceText(request):await request.text();if(!evidenceTransfer&&Buffer.byteLength(text)>32_768) return Response.json({error:'demo_exchange_request_too_large'},{status:413})
-      const body=JSON.parse(text) as {operation:string;scope:DemoWorkspaceScope;cardNumber:string;subjectIdentifier:string;event:PortalRtcCallEvent;participant:PortalDemoCareParticipant;care:PortalCareOperation;clinicalDocument:PortalClinicalDocumentOperation|PortalClinicalSummaryOperation;consent:PortalDemoConsentOperation;catalog:OrganizationCatalogVaultOperation;command:unknown;registrationId:string;documents:unknown;review:unknown;patientDevice:unknown}
+      const body=JSON.parse(text) as {operation:string;scope:DemoWorkspaceScope;cardNumber:string;subjectIdentifier:string;taskReference?:unknown;event:PortalRtcCallEvent;participant:PortalDemoCareParticipant;care:PortalCareOperation;clinicalDocument:PortalClinicalDocumentOperation|PortalClinicalSummaryOperation;consent:PortalDemoConsentOperation;catalog:OrganizationCatalogVaultOperation;command:unknown;registrationId:string;documents:unknown;review:unknown;patientDevice:unknown}
       if(evidenceTransfer&&body.operation!=='submitSubjectEvidence')throw new TypeError('subject_registration_evidence_transfer_invalid')
       collections(body.scope)
       if(body.scope.key!==options.scope.key) return Response.json({error:'demo_exchange_scope_forbidden'},{status:403})
@@ -375,6 +381,16 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
           return Response.json({result:{kind:'request',claims:result.claims.find(claims=>claims[ClaimConsent.identifier]===operation.claims[ClaimConsent.identifier])}})
         }
         throw new TypeError('consent_request_invalid')
+      }
+      if(body.operation==='readEmergencyPanels'){
+        const headers={'cache-control':'private, no-store'}
+        if(!options.emergencyPanelReadProvider)return Response.json({error:'demo_emergency_panel_unavailable'},{status:503,headers})
+        const {subjectIdentifier,participant,taskReference}=body
+        if(typeof subjectIdentifier!=='string'||!subjectIdentifier||typeof participant?.actorIdentifier!=='string'||!participant.actorIdentifier
+          ||typeof taskReference!=='string'||!/^Task\/[A-Za-z0-9.-]{1,64}$/u.test(taskReference))throw new TypeError('demo_emergency_panel_request_invalid')
+        validateVerifiedPhone(participant.verifiedPhone)
+        const result=await options.emergencyPanelReadProvider({scope:options.scope,subjectIdentifier,participant,taskReference})
+        return Response.json({result},{headers})
       }
       if(body.operation==='clinicalDocument'){
         if(!options.clinicalDocumentProviderFactory)throw new Error('care_document_provider_unavailable')
@@ -482,6 +498,15 @@ export class PortalDemoExchangeClient {
   }
   listEvents(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoParticipant):Promise<PortalRtcCallEvent[]> {return this.call({operation:'listEvents',scope,subjectIdentifier,participant})}
   async submitEvent(scope:DemoWorkspaceScope,event:PortalRtcCallEvent,participant:PortalDemoParticipant):Promise<void> {await this.call({operation:'submitEvent',scope,event,participant})}
+  async readEmergencyPanels(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,taskReference:string){
+    const result=await this.call<readonly PortalDemoSharedEmergencyPanel[]>({operation:'readEmergencyPanels',scope,subjectIdentifier,participant,taskReference})
+    if(!Array.isArray(result)||new Set(result.map(panel=>panel?.code)).size!==result.length)throw new TypeError('demo_emergency_panel_response_invalid')
+    for(const panel of result){
+      if(!panel||!panel.answers||typeof panel.answers!=='object'||Array.isArray(panel.answers))throw new TypeError('demo_emergency_panel_response_invalid')
+      encodeEmergencySupportAnswers(panel.code,subjectIdentifier,panel.answers)
+    }
+    return result
+  }
   care(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,care:PortalCareOperation):Promise<PortalCareOperationResult>{return this.call({operation:'care',scope,subjectIdentifier,participant,care})}
   clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalDocumentOperation):Promise<PortalClinicalDocumentResult>
   clinicalDocument(scope:DemoWorkspaceScope,subjectIdentifier:string,participant:PortalDemoCareParticipant,clinicalDocument:PortalClinicalSummaryOperation):Promise<PortalClinicalSummaryResult>

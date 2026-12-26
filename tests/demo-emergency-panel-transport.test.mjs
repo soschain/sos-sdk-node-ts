@@ -34,3 +34,19 @@ test('submits a scoped draft read and rejects malformed or foreign write receipt
   revision = 1
   await assert.rejects(send({ subject, panelCode, operation: { kind: 'write', revision: 0, resource } }), /emergency_panel_response_subject_invalid/u)
 })
+
+test('a professional read explicitly carries the verified assignment and an unshared panel returns empty', async () => {
+  const subject = `urn:uuid:${randomUUID()}`
+  const assignment = { id: randomUUID(), audience: { organizationDid: 'did:web:example.test', jurisdiction: 'CA-BC', role: 'paramedic' } }
+  const send = createDemoGatewayEmergencyPanelTransport({
+    baseUrl: 'http://127.0.0.1:3010', token: randomBytes(32).toString('base64url'), sender: `urn:uuid:${randomUUID()}`,
+    scopeKey: 'test/demo/soschain/demo-soschain', generationId: randomUUID(), expiresAt: Date.now() + 60_000,
+    fetchImpl: async (_url, request) => {
+      const input = JSON.parse(request.body)
+      assert.deepEqual(input.assignment, assignment)
+      assert.equal(input.communication.data[0].resource.meta.claims[CommunicationClaim.Subject], subject)
+      return Response.json(null)
+    },
+  })
+  assert.equal(await send.readShared({ subject, panelCode: emergencySupportPanels[0].code, assignment }), undefined)
+})

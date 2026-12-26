@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify per-panel Demo consent receipts and transport assigned-responder reads through the authenticated portal exchange.
+
 - Send Personal Demo emergency panel drafts to the Gateway with the common Communication batch builder and checked panel receipts.
 
 - Send and verify controller draft-editor decisions and open the separate registered organization transport for delegated emergency panel editing.

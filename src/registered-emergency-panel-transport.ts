@@ -8,6 +8,7 @@ import {
   emergencyActiveDiagnosesPanel,
   getEmergencySupportQuestionnaire,
 } from 'sos-data-utils-ts/emergency-questionnaire'
+import type { EmergencyProfessionalRoleId } from 'sos-data-utils-ts/emergency-professional-roles'
 import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
 import type { AppInfo, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
 import { gatewayResponseEntries, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
@@ -31,6 +32,11 @@ export type RegisteredEmergencyPanelTransportOptions = Readonly<{
   fetchImpl?: typeof fetch
 }>
 
+export type DemoEmergencyPanelAssignment = Readonly<{
+  id: string
+  audience: Readonly<{ organizationDid: string; jurisdiction: string; role: EmergencyProfessionalRoleId }>
+}>
+
 export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
   baseUrl: string
   token: string
@@ -48,19 +54,40 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
   }
   const endpoint = new URL('/api/internal/demo/emergency-panels', url)
   const { sender, scopeKey, generationId, expiresAt, fetchImpl = fetch } = options
-  return async (input: DraftRequest) => {
+  async function exchange(input: DraftRequest | ConsentRequest, assignment?: DemoEmergencyPanelAssignment) {
     getEmergencySupportQuestionnaire(input.panelCode)
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ scopeKey, generationId, expiresAt,
+      body: JSON.stringify({ scopeKey, generationId, expiresAt, ...(assignment && { assignment }),
         communication: buildEmergencyPanelRequest({ ...input, sender }).body }),
       cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) throw Object.assign(new Error('demo_emergency_panel_gateway_failed'), { status: response.status })
-    const { revision, resource } = await response.json() as { revision?: unknown; resource?: DraftResponseResource }
-    return validateDraftReceipt(resource, revision, input)
+    return await response.json() as { revision?: unknown; resource?: DraftResponseResource } | null
   }
+  const readOrSave = async (input: DraftRequest) => {
+    const result = await exchange(input)
+    return validateDraftReceipt(result?.resource, result?.revision, input)
+  }
+  return Object.assign(readOrSave, {
+    changeConsent: async (input: ConsentRequest) => {
+      const result = await exchange(input)
+      if (result === null && input.operation.kind === 'withdraw') return { state: 'withdrawn' as const }
+      if (typeof result?.revision !== 'number' || !Number.isSafeInteger(result.revision) || result.revision < 1) {
+        throw new Error('emergency_panel_consent_receipt_invalid')
+      }
+      return validateConsentReceipt(result.resource, input)
+    },
+    readShared: async ({ subject, panelCode, assignment }: Readonly<{ subject: string; panelCode: string; assignment: DemoEmergencyPanelAssignment }>) => {
+      const input = { subject, panelCode, operation: { kind: 'read' as const } }
+      const result = await exchange(input, assignment)
+      if (result === null) return undefined
+      const receipt = validateDraftReceipt(result.resource, result.revision, input)
+      if (!receipt.revision) throw new Error('demo_emergency_panel_shared_revision_required')
+      return receipt
+    },
+  })
 }
 
 export function createRegisteredGatewayEmergencyPanelTransport(options: RegisteredEmergencyPanelTransportOptions) {
@@ -179,10 +206,17 @@ function openEmergencyPanelExchange(options: RegisteredEmergencyPanelTransportOp
   }
 }
 
-function parseConsentReceipt(body: unknown, { subject, panelCode, operation }: ConsentRequest) {
+function parseConsentReceipt(body: unknown, input: ConsentRequest) {
   const [entry, extra] = gatewayResponseEntries(body)
-  const receipt = entry?.resource as { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } } | undefined
   const response = entry?.response as { status?: unknown; etag?: string } | undefined
+  if (!entry || extra || entry.type !== 'Consent' || response?.status !== '200'
+    || !/^W\/"[1-9][0-9]*"$/u.test(response.etag ?? '')) {
+    throw new Error('emergency_panel_consent_receipt_invalid')
+  }
+  return validateConsentReceipt(entry.resource as DraftResponseResource | undefined, input)
+}
+
+function validateConsentReceipt(receipt: DraftResponseResource | undefined, { subject, panelCode, operation }: ConsentRequest) {
   const claims = receipt?.meta?.claims
   const { organizationDid, jurisdiction, roleClaim } = operation.audience
   const location = `urn:iso:${jurisdiction.includes('-') ? '3166-2' : '3166'}:${jurisdiction}`
@@ -196,8 +230,7 @@ function parseConsentReceipt(body: unknown, { subject, panelCode, operation }: C
     [ClaimConsent.status]: [sharing ? ConsentStatuses.Active : ConsentStatuses.Inactive],
   }
   const invalid = () => new Error('emergency_panel_consent_receipt_invalid')
-  if (!entry || extra || entry.type !== 'Consent' || response?.status !== '200'
-    || !/^W\/"[1-9][0-9]*"$/u.test(response.etag ?? '') || receipt?.resourceType !== 'Consent'
+  if (receipt?.resourceType !== 'Consent'
     || !/^[A-Za-z0-9.-]{1,64}$/u.test(receipt.id ?? '') || !claims
     || Object.entries(expected).some(([name, values]) => {
       const actual = claims[name]
