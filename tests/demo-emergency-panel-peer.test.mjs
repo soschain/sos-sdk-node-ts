@@ -9,7 +9,7 @@ test('checks the peer credential before resolving the exact card and task', asyn
   const bearer = randomBytes(32).toString('base64url')
   const scope = buildDemoWorkspaceScope({ deployment: 'test', network: 'demo', portalFamily: 'soschain', tenantId: 'demo-soschain' })
   const subjectIdentifier = `urn:uuid:${randomUUID()}`
-  const taskReference = `Task/${randomUUID()}`
+  const taskReference = `Task/assistance-${randomBytes(32).toString('hex')}`
   const participant = { actorIdentifier: `urn:uuid:${randomUUID()}` }
   let calls = 0
   const handler = createPortalDemoExchangeHandler({ scope, bearer, emergencyPanelReadProvider: async input => {

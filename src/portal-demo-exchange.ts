@@ -387,7 +387,7 @@ export function createPortalDemoExchangeHandler(options:Readonly<{exchange:Porta
         if(!options.emergencyPanelReadProvider)return Response.json({error:'demo_emergency_panel_unavailable'},{status:503,headers})
         const {subjectIdentifier,participant,taskReference}=body
         if(typeof subjectIdentifier!=='string'||!subjectIdentifier||typeof participant?.actorIdentifier!=='string'||!participant.actorIdentifier
-          ||typeof taskReference!=='string'||!/^Task\/[A-Za-z0-9.-]{1,64}$/u.test(taskReference))throw new TypeError('demo_emergency_panel_request_invalid')
+          ||typeof taskReference!=='string'||!/^Task\/[A-Za-z0-9._-]{1,128}$/u.test(taskReference))throw new TypeError('demo_emergency_panel_request_invalid')
         validateVerifiedPhone(participant.verifiedPhone)
         const result=await options.emergencyPanelReadProvider({scope:options.scope,subjectIdentifier,participant,taskReference})
         return Response.json({result},{headers})
