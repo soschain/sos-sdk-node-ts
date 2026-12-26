@@ -21,6 +21,8 @@ import {CommunicationRequestClaim,DocumentReferenceClaim} from 'fhir-data-utils-
 import {assertPublicNotificationDatasetName,PublicAlertOperationalClaim} from 'sos-data-utils-ts/public-notifications'
 import {RegisteredResearchStudyClient,type PatientDeviceAccessOperation,type PatientDeviceEmergencyRequest} from './registered-research-study-client.js'
 import {isPrintedPatientCardDid} from './registered-patient-device-scope.js'
+import {createRegisteredGatewayResponderEmergencyPanelTransport} from './registered-emergency-panel-transport.js'
+import {emergencyActiveDiagnosesPanel,emergencySupportPanels} from 'sos-data-utils-ts/emergency-questionnaire'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
 import type {PortableProfessionalProvider} from './portable-professional-evidence.js'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
@@ -278,6 +280,27 @@ export async function openRegisteredEmployeeIncidentDevice(
  const {client,check}=await openRegisteredEmployeeGateway(options,input)
  return Object.freeze({
   readIncidentHeartRate: (request:IncidentDeviceRead, signal?:AbortSignal) => check(() => client.readIncidentHeartRate(request, signal)),
+ })
+}
+
+/** Reads only the panels disclosed to the current registered employee for the assigned incident. */
+export async function openRegisteredEmployeeEmergencySupport(
+ options:RegisteredEmployeeGatewayOptions,input:RegisteredEmployeeDraftRequesterInput&Readonly<{idToken:string}>,
+){
+ const {identity,check,providerDid,routeContext,gatewayBaseUrl,gateway,secureTransportAdapter} =
+  await openRegisteredEmployeeTransport(options,input,undefined,'registered_emergency_support')
+ const readPanel = createRegisteredGatewayResponderEmergencyPanelTransport({
+  baseUrl:gatewayBaseUrl,route:routeContext,bearerToken:input.idToken,providerDid,
+  senderDid:identity.actorDid,clientId:identity.clientId,adapter:secureTransportAdapter,
+  appInfo:gateway.appInfo,fetchImpl:options.fetchImpl,
+ })
+ return Object.freeze({
+  jurisdiction:routeContext.jurisdiction,
+  readSharedPanels: (subject:string, incidentId:string) => check(async () => {
+   const results = await Promise.all([...emergencySupportPanels, emergencyActiveDiagnosesPanel]
+    .map(({code}) => readPanel({subject,panelCode:code,incidentId})))
+   return results.filter(panel => panel !== undefined)
+  }),
  })
 }
 
