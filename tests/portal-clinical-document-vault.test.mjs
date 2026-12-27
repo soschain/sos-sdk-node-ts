@@ -101,3 +101,62 @@ test('projects only granted IPS coordinates while leaving original document cust
  licensed=false
  await assert.rejects(readSummary(),{message:'care_document_authority_forbidden',status:403})
 })
+
+test('emergency diagnosis projection selects only current, professionally attested codes in the exact card generation', async () => {
+ const f = fixture()
+ const conditionId = safe.demoOrganizationUuids.publicHealth
+ const conditionReference = `Condition/${conditionId}`
+ const conditionStatus = (type, code) => ({
+  coding: [{system: `http://terminology.hl7.org/CodeSystem/condition-${type}`, code}],
+ })
+ f.command.bundle.entry[0].resource.section[0].entry.push({reference: conditionReference})
+ f.command.bundle.entry.push({
+  fullUrl: conditionReference,
+  resource: {
+   id: conditionId, resourceType: 'Condition', subject: {reference: subject},
+   clinicalStatus: conditionStatus('clinical', 'active'),
+   verificationStatus: conditionStatus('ver-status', 'confirmed'),
+   code: {coding: [{system: FhirCodeSystems.SnomedCt, code: '35919005'}], text: 'Private source text'},
+  },
+ })
+ const provider = new (providerType())({...f.options, authorize: async (...args) => {
+  const authority = await f.options.authorize(...args)
+  return {...authority, permittedResourceTypes: [...authority.permittedResourceTypes, 'Condition']}
+ }})
+ await provider.saveDocument(f.command)
+ const context = {
+  store: f.store, scopeKey: f.options.scopeKey, subjectIdentifier: f.options.subjectIdentifier,
+  generationId: f.options.generationId, now: f.options.now,
+  authorize: async transaction => {
+   assert.ok(transaction)
+   if (!f.state.allowed) throw new Error('emergency_diagnoses_forbidden')
+  },
+ }
+ const read = (overrides = {}) => sdk.readPortalEmergencyConditionCodes({...context, ...overrides})
+ const [diagnosis] = await read()
+ assert.match(diagnosis.reference, /^Condition\/[0-9a-f]{64}$/u)
+ assert.deepEqual(diagnosis, {reference: diagnosis.reference, code: `${FhirCodeSystems.SnomedCt}|35919005`})
+ assert.deepEqual(await read({generationId: 'another-generation'}), [])
+ f.state.allowed = false
+ await assert.rejects(read(), /emergency_diagnoses_forbidden/u)
+ f.state.allowed = true
+ const projected = structuredClone(f.command)
+ projected.operationId = 'canonical-claims-to-fhir-projection'
+ projected.expectedRevision = '1'
+ projected.bundle.entry.at(-1).resource.clinicalStatus = {coding: [{code: 'active'}]}
+ projected.bundle.entry.at(-1).resource.verificationStatus = {coding: [{code: 'confirmed'}]}
+ await provider.saveDocument(projected)
+ assert.deepEqual(await read(), [diagnosis])
+ const revised = structuredClone(f.command)
+ revised.operationId = 'remove-professional-attestation'
+ revised.expectedRevision = '2'
+ revised.bundle.entry[0].resource.attester = []
+ await provider.saveDocument(revised)
+ assert.deepEqual(await read(), [])
+ const inactive = structuredClone(f.command)
+ inactive.operationId = 'inactive-diagnosis'
+ inactive.expectedRevision = '3'
+ inactive.bundle.entry.at(-1).resource.clinicalStatus = conditionStatus('clinical', 'inactive')
+ await provider.saveDocument(inactive)
+ assert.deepEqual(await read(), [])
+})

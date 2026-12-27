@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Read active and confirmed clinical statuses from the claims-derived FHIR document. Pin SOS Data 0.8.16 and SOS SDK Core 0.8.9.
+
+- Derive code-only Active Diagnoses evidence from professionally attested Demo documents and verify its readback through the Gateway and portal exchange.
+
+- Send delegated Demo emergency draft commands through the authenticated portal exchange and verify the returned panel and revision.
+
+- Verify per-panel Demo consent receipts and transport assigned-responder reads through the authenticated portal exchange.
+
+- Send Personal Demo emergency panel drafts to the Gateway with the common Communication batch builder and checked panel receipts.
+
 - Send and verify controller draft-editor decisions and open the separate registered organization transport for delegated emergency panel editing.
 
 - Let the Gateway find the responder's active assignment from the selected card when the portal does not have the exact Task reference.

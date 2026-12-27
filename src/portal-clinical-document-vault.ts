@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {canonicalClinicalSubjectReference,validateR4DocumentBundleStructure,type FhirBundle} from 'fhir-data-utils-ts'
+import {canonicalClinicalSubjectReference,ConditionClinicalStatuses,ConditionVerificationStatuses,validateR4DocumentBundleStructure,type FhirBundle} from 'fhir-data-utils-ts'
 import {FhirIpsCreatorKinds} from 'sos-data-utils-ts/clinical-creator-contract'
 import {normalizeClinicalCreatorBinding} from 'sos-sdk-core-ts/clinical-creator'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
@@ -159,4 +159,91 @@ async function readOriginalDocument(options:PortalClinicalDocumentOriginalReader
 export function createPortalClinicalDocumentOriginalReader(options:PortalClinicalDocumentOriginalReaderOptions):Readonly<{readOriginalDocument:(input:Readonly<{documentReference:string}>)=>Promise<PortalOriginalClinicalDocument|undefined>}>{
  if(!options||typeof options.authorizeOriginalRead!=='function'||typeof options.store?.runTransaction!=='function')fail('original_reader_required')
  return Object.freeze({readOriginalDocument:(input:Readonly<{documentReference:string}>)=>readOriginalDocument(options,input)})
+}
+
+export type PortalEmergencyConditionCode = Readonly<{reference:string;code:string}>
+
+const activeEmergencyClinicalStatuses: ReadonlySet<string> = new Set([
+ ConditionClinicalStatuses.Active, ConditionClinicalStatuses.Recurrence, ConditionClinicalStatuses.Relapse,
+])
+const conditionClinicalSystem = 'http://terminology.hl7.org/CodeSystem/condition-clinical'
+const conditionVerificationSystem = 'http://terminology.hl7.org/CodeSystem/condition-ver-status'
+
+function codings(value: unknown) {
+ return object(value) && Array.isArray(value.coding) ? value.coding.filter(object) : []
+}
+
+function documentConditionStatus(value: unknown, canonicalSystem: string) {
+ // FHIR Data Utils projects an already-normalized claim into a systemless status coding.
+ const values = new Set(codings(value).filter(({system}) => system === undefined || system === canonicalSystem)
+  .map(({code}) => code))
+ const [status] = values
+ return values.size === 1 && typeof status === 'string' ? status : ''
+}
+
+function documentSectionReferences(sections: unknown) {
+ const references = new Set<string>()
+ const remaining = Array.isArray(sections) ? [...sections] : []
+ while (remaining.length) {
+  const section = remaining.pop()
+  if (!object(section)) continue
+  if (Array.isArray(section.section)) remaining.push(...section.section)
+  if (Array.isArray(section.entry)) {
+   for (const link of section.entry) if (object(link) && text(link.reference)) references.add(link.reference)
+  }
+ }
+ return references
+}
+
+/** Resolve code-only evidence from current originals admitted through the licensed document vault. */
+export function readPortalEmergencyConditionCodes(input: Readonly<{
+ store: TransactionalVaultRepository
+ scopeKey: string
+ subjectIdentifier: string
+ generationId: string
+ now?: () => number
+ authorize: (transaction: IVaultRepository) => Promise<void>
+}>): Promise<readonly PortalEmergencyConditionCode[]> {
+ const {store,scopeKey,subjectIdentifier,generationId} = input
+ if (![scopeKey,subjectIdentifier,generationId].every(text) || typeof input.authorize !== 'function') fail('context_invalid')
+ const collection = 'portal_clinical_document_' + hash(scopeKey) + '_documents'
+ return store.runTransaction(async transaction => {
+  await input.authorize(transaction)
+  const rows = await transaction.query<StoredDocument>(collection, {where: [
+   {attribute:'scopeKey',equals:scopeKey},
+   {attribute:'subjectIdentifier',equals:subjectIdentifier},
+   {attribute:'generationId',equals:generationId},
+  ]})
+  const now = (input.now ?? Date.now)()
+  const results = new Map<string,PortalEmergencyConditionCode>()
+  for (const row of rows) {
+   if (row.kind !== 'document' || row.scopeKey !== scopeKey || row.subjectIdentifier !== subjectIdentifier
+    || row.generationId !== generationId || ![row.organizationReference,row.authorIdentifier,row.actorIdentifier,row.documentReference].every(text)
+    || row.id !== hash([subjectIdentifier,generationId,row.organizationReference,row.documentReference].join('\0'))
+    || !validateR4DocumentBundleStructure(row.bundle).ok) fail('identity_mismatch')
+   if (row.expiresAt <= now) continue
+   const composition = row.bundle.entry?.[0]?.resource
+   if (!composition || !object(composition.subject) || !text(composition.subject.reference)
+    || !subjectEqual(composition.subject.reference,subjectIdentifier)) fail('identity_mismatch')
+   if ((composition.status !== 'final' && composition.status !== 'amended') || !Array.isArray(composition.attester)
+    || !composition.attester.some(attester => object(attester) && attester.mode === 'professional'
+      && object(attester.party) && attester.party.reference === row.authorIdentifier)) continue
+   const references = documentSectionReferences(composition.section)
+   for (const entry of row.bundle.entry ?? []) {
+    const condition = entry.resource
+    if (condition?.resourceType !== 'Condition' || !text(condition.id)
+     || ![entry.fullUrl,`Condition/${condition.id}`].some(reference => reference && references.has(reference))
+     || !object(condition.subject) || !text(condition.subject.reference) || !subjectEqual(condition.subject.reference,subjectIdentifier)
+     || !activeEmergencyClinicalStatuses.has(documentConditionStatus(condition.clinicalStatus,conditionClinicalSystem))
+     || documentConditionStatus(condition.verificationStatus,conditionVerificationSystem) !== ConditionVerificationStatuses.Confirmed) continue
+    const code = codings(condition.code).filter(({system,code}) => text(system) && text(code) && !/[|,\s]/u.test(system) && !/[|,\s]/u.test(code))
+     .map(({system,code}) => `${system}|${code}`).join(',')
+    if (!code) continue
+    const reference = `Condition/${hash(JSON.stringify([row.id,condition.id]))}`
+    if (results.has(reference)) fail('identity_mismatch')
+    results.set(reference, {reference,code})
+   }
+  }
+  return [...results.values()]
+ })
 }
