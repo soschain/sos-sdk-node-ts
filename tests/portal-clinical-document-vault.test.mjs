@@ -140,15 +140,22 @@ test('emergency diagnosis projection selects only current, professionally attest
  f.state.allowed = false
  await assert.rejects(read(), /emergency_diagnoses_forbidden/u)
  f.state.allowed = true
+ const projected = structuredClone(f.command)
+ projected.operationId = 'canonical-claims-to-fhir-projection'
+ projected.expectedRevision = '1'
+ projected.bundle.entry.at(-1).resource.clinicalStatus = {coding: [{code: 'active'}]}
+ projected.bundle.entry.at(-1).resource.verificationStatus = {coding: [{code: 'confirmed'}]}
+ await provider.saveDocument(projected)
+ assert.deepEqual(await read(), [diagnosis])
  const revised = structuredClone(f.command)
  revised.operationId = 'remove-professional-attestation'
- revised.expectedRevision = '1'
+ revised.expectedRevision = '2'
  revised.bundle.entry[0].resource.attester = []
  await provider.saveDocument(revised)
  assert.deepEqual(await read(), [])
  const inactive = structuredClone(f.command)
  inactive.operationId = 'inactive-diagnosis'
- inactive.expectedRevision = '2'
+ inactive.expectedRevision = '3'
  inactive.bundle.entry.at(-1).resource.clinicalStatus = conditionStatus('clinical', 'inactive')
  await provider.saveDocument(inactive)
  assert.deepEqual(await read(), [])

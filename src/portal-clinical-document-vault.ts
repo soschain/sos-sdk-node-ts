@@ -173,6 +173,14 @@ function codings(value: unknown) {
  return object(value) && Array.isArray(value.coding) ? value.coding.filter(object) : []
 }
 
+function documentConditionStatus(value: unknown, canonicalSystem: string) {
+ // FHIR Data Utils projects an already-normalized claim into a systemless status coding.
+ const values = new Set(codings(value).filter(({system}) => system === undefined || system === canonicalSystem)
+  .map(({code}) => code))
+ const [status] = values
+ return values.size === 1 && typeof status === 'string' ? status : ''
+}
+
 function documentSectionReferences(sections: unknown) {
  const references = new Set<string>()
  const remaining = Array.isArray(sections) ? [...sections] : []
@@ -226,8 +234,8 @@ export function readPortalEmergencyConditionCodes(input: Readonly<{
     if (condition?.resourceType !== 'Condition' || !text(condition.id)
      || ![entry.fullUrl,`Condition/${condition.id}`].some(reference => reference && references.has(reference))
      || !object(condition.subject) || !text(condition.subject.reference) || !subjectEqual(condition.subject.reference,subjectIdentifier)
-     || !codings(condition.clinicalStatus).some(({system,code}) => system === conditionClinicalSystem && typeof code === 'string' && activeEmergencyClinicalStatuses.has(code))
-     || !codings(condition.verificationStatus).some(({system,code}) => system === conditionVerificationSystem && code === ConditionVerificationStatuses.Confirmed)) continue
+     || !activeEmergencyClinicalStatuses.has(documentConditionStatus(condition.clinicalStatus,conditionClinicalSystem))
+     || documentConditionStatus(condition.verificationStatus,conditionVerificationSystem) !== ConditionVerificationStatuses.Confirmed) continue
     const code = codings(condition.code).filter(({system,code}) => text(system) && text(code) && !/[|,\s]/u.test(system) && !/[|,\s]/u.test(code))
      .map(({system,code}) => `${system}|${code}`).join(',')
     if (!code) continue

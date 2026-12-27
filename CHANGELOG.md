@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read active and confirmed clinical statuses from the claims-derived FHIR document. Pin SOS Data 0.8.16 and SOS SDK Core 0.8.9.
+
 - Derive code-only Active Diagnoses evidence from professionally attested Demo documents and verify its readback through the Gateway and portal exchange.
 
 - Send delegated Demo emergency draft commands through the authenticated portal exchange and verify the returned panel and revision.
