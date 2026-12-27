@@ -1,8 +1,9 @@
+import type {PortalEmergencyConditionCode} from './portal-clinical-document-vault.js'
 import {
   humanDonationNotificationTopics, normalizeNotificationComposerDraft,
   type NotificationComposerDraft, type PublicNotificationRecord,
 } from 'sos-data-utils-ts/public-notifications'
-import {encodeEmergencySupportAnswers} from 'sos-data-utils-ts/emergency-questionnaire'
+import {emergencyActiveDiagnosesPanel,encodeEmergencySupportAnswers} from 'sos-data-utils-ts/emergency-questionnaire'
 import type {PortalDemoClinicalAuthorContext} from './portal-demo-clinical-author-context.js'
 import {SOSCHAIN_DEMO_ORGANIZATIONS,SOSCHAIN_PROFESSIONAL_DEMO_PROFILES} from 'sos-data-utils-ts/portal-access-profiles'
 import {normalizeConsentTarget} from 'sos-data-utils-ts/consent-coverage'
@@ -284,7 +285,9 @@ export type PortalDemoSubjectAgeReviewProvider=(input:Readonly<{
 const EVIDENCE_TRANSFER_HEADER='x-portal-evidence-transfer'
 // Each file rounds independently; reserve separate bounded JSON/metadata overhead.
 const EVIDENCE_TRANSFER_LIMIT=PendingSubjectEvidencePolicy.maxFiles*4*Math.ceil(PendingSubjectEvidencePolicy.maxFileBytes/3)+64*1024
-export type PortalDemoSharedEmergencyPanel = Readonly<{ code:string; answers:Readonly<Record<string,string>> }>
+export type PortalDemoSharedEmergencyPanel =
+  | Readonly<{code:string;answers:Readonly<Record<string,string>>;diagnoses?:never}>
+  | Readonly<{code:string;diagnoses:readonly PortalEmergencyConditionCode[];answers?:never}>
 type PortalDemoEmergencyPanelReadProvider=(input:Readonly<{
   scope:DemoWorkspaceScope; subjectIdentifier:string; participant:PortalDemoCareParticipant; taskReference:string
 }>)=>Promise<readonly PortalDemoSharedEmergencyPanel[]>
@@ -531,7 +534,15 @@ export class PortalDemoExchangeClient {
     const result=await this.call<readonly PortalDemoSharedEmergencyPanel[]>({operation:'readEmergencyPanels',scope,subjectIdentifier,participant,taskReference})
     if(!Array.isArray(result)||new Set(result.map(panel=>panel?.code)).size!==result.length)throw new TypeError('demo_emergency_panel_response_invalid')
     for(const panel of result){
-      if(!panel||!panel.answers||typeof panel.answers!=='object'||Array.isArray(panel.answers))throw new TypeError('demo_emergency_panel_response_invalid')
+      if(!panel||Object.keys(panel).length!==2)throw new TypeError('demo_emergency_panel_response_invalid')
+      if(panel.code===emergencyActiveDiagnosesPanel.code){
+        if(!Array.isArray(panel.diagnoses)||!panel.diagnoses.every((diagnosis:PortalEmergencyConditionCode)=>diagnosis&&Object.keys(diagnosis).length===2
+          &&typeof diagnosis.reference==='string'&&/^Condition\/[a-f0-9]{64}$/u.test(diagnosis.reference)
+          &&typeof diagnosis.code==='string'&&/^[^|,\s]+\|[^|,\s]+(?:,[^|,\s]+\|[^|,\s]+)*$/u.test(diagnosis.code))
+          ||new Set(panel.diagnoses.map((diagnosis:PortalEmergencyConditionCode)=>diagnosis.reference)).size!==panel.diagnoses.length)throw new TypeError('demo_emergency_panel_response_invalid')
+        continue
+      }
+      if(!panel.answers||typeof panel.answers!=='object'||Array.isArray(panel.answers))throw new TypeError('demo_emergency_panel_response_invalid')
       encodeEmergencySupportAnswers(panel.code,subjectIdentifier,panel.answers)
     }
     return result

@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { CommunicationClaim } from 'fhir-data-utils-ts'
+import { CommunicationClaim, ConditionClaim, FhirCodeSystems } from 'fhir-data-utils-ts'
 import { emergencyPanelDraftCategory } from "sos-sdk-core-ts/emergency-panel-request"
-import { emergencySupportPanels } from 'sos-data-utils-ts/emergency-questionnaire'
+import { emergencyActiveDiagnosesPanel, emergencySupportPanels, encodeEmergencyDiagnosisSelection } from 'sos-data-utils-ts/emergency-questionnaire'
 import { createDemoGatewayEmergencyPanelTransport } from '../dist/registered-emergency-panel-transport.js'
 
 test('submits a scoped draft read and rejects malformed or foreign write receipts', async () => {
@@ -70,4 +70,30 @@ test('a delegated draft read identifies the exact editor and sends the common dr
   })
   assert.deepEqual(await send.editDraft({ subject, panelCode: emergencySupportPanels[0].code,
     operation: { kind: 'read' }, editorDid }), { revision: 0, resource })
+})
+
+test('binds approved diagnosis disclosure to the exact projected evidence', async () => {
+  const subject = `urn:uuid:${randomUUID()}`
+  const id = randomBytes(32).toString('hex')
+  const reference = `Condition/${id}`
+  const code = `${FhirCodeSystems.SnomedCt}|35919005`
+  const diagnosisEvidence = [{reference, code}]
+  const claims = Object.fromEntries(Object.entries(encodeEmergencyDiagnosisSelection(subject,[reference]))
+    .filter(([,value])=>value!==undefined).map(([key,value])=>[key,[value]]))
+  const resource = {id:randomUUID(),resourceType:'QuestionnaireResponse',meta:{claims}}
+  const condition = {id,resourceType:'Condition',meta:{claims:{[ConditionClaim.Code]:[code]}}}
+  const assignment = {id:randomUUID(),audience:{organizationDid:'did:web:example.test',jurisdiction:'CA-BC',role:'paramedic'}}
+  let projected = condition
+  const send = createDemoGatewayEmergencyPanelTransport({
+    baseUrl:'http://127.0.0.1:3010',token:randomBytes(32).toString('base64url'),sender:`urn:uuid:${randomUUID()}`,
+    scopeKey:'test/demo/soschain/demo-soschain',generationId:randomUUID(),expiresAt:Date.now()+60_000,diagnosisEvidence,
+    fetchImpl:async (_url,request)=>{
+      assert.deepEqual(JSON.parse(request.body).diagnosisEvidence,diagnosisEvidence)
+      return Response.json({revision:1,resource,diagnoses:[projected]})
+    },
+  })
+  const read = () => send.readShared({subject,panelCode:emergencyActiveDiagnosesPanel.code,assignment})
+  assert.deepEqual(await read(),{revision:1,resource,diagnoses:diagnosisEvidence})
+  projected = {...condition, meta:{claims:{[ConditionClaim.Code]:[`${FhirCodeSystems.SnomedCt}|52448006`]}}}
+  await assert.rejects(read(),/emergency_panel_diagnosis_receipt_invalid/u)
 })

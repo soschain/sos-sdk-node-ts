@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Derive code-only Active Diagnoses evidence from professionally attested Demo documents and verify its readback through the Gateway and portal exchange.
+
 - Send delegated Demo emergency draft commands through the authenticated portal exchange and verify the returned panel and revision.
 
 - Verify per-panel Demo consent receipts and transport assigned-responder reads through the authenticated portal exchange.

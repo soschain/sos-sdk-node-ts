@@ -1,3 +1,4 @@
+import type { PortalEmergencyConditionCode } from './portal-clinical-document-vault.js'
 import { randomUUID } from 'node:crypto'
 import { ClaimConsent, CommunicationClaim, ConditionClaim, ConsentDecisions, ConsentStatuses, FhirCodeSystems } from 'fhir-data-utils-ts'
 import { buildEmergencyPanelRequest, emergencyPanelDraftCategory, type EmergencyPanelRequestInput } from 'sos-sdk-core-ts/emergency-panel-request'
@@ -50,6 +51,7 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
   scopeKey: string
   generationId: string
   expiresAt: number
+  diagnosisEvidence?: readonly PortalEmergencyConditionCode[]
   fetchImpl?: typeof fetch
 }>) {
   const url = URL.parse(options.baseUrl)
@@ -64,15 +66,18 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
     assignment?: DemoEmergencyPanelAssignment; editorDid?: string
   }>) {
     getEmergencySupportQuestionnaire(input.panelCode)
+    const diagnoses = input.panelCode === emergencyActiveDiagnosesPanel.code
+    if (diagnoses && !options.diagnosisEvidence) throw new Error('demo_emergency_panel_diagnosis_evidence_required')
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ scopeKey, generationId, expiresAt, ...authority,
+        ...(diagnoses && { diagnosisEvidence: options.diagnosisEvidence }),
         communication: buildEmergencyPanelRequest({ ...input, sender }).body }),
       cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) throw Object.assign(new Error('demo_emergency_panel_gateway_failed'), { status: response.status })
-    return await response.json() as { revision?: unknown; resource?: DraftResponseResource } | null
+    return await response.json() as { revision?: unknown; resource?: DraftResponseResource; diagnoses?: DraftResponseResource[] } | null
   }
   const readOrSave = async (input: DraftRequest) => {
     const result = await exchange(input)
@@ -104,7 +109,16 @@ export function createDemoGatewayEmergencyPanelTransport(options: Readonly<{
       if (result === null) return undefined
       const receipt = validateDraftReceipt(result.resource, result.revision, input)
       if (!receipt.revision) throw new Error('demo_emergency_panel_shared_revision_required')
-      return receipt
+      if (panelCode !== emergencyActiveDiagnosesPanel.code) {
+        if (result.diagnoses !== undefined) throw new Error('emergency_panel_diagnosis_receipt_invalid')
+        return receipt
+      }
+      const diagnoses = parseConditionCodeEvidence(subject, receipt.resource.meta.claims, result.diagnoses)
+      const admitted = new Map(options.diagnosisEvidence?.map(evidence => [evidence.reference, evidence.code]))
+      if (diagnoses.some(({ reference, code }) => admitted.get(reference) !== code)) {
+        throw new Error('emergency_panel_diagnosis_receipt_invalid')
+      }
+      return { ...receipt, diagnoses }
     },
   })
 }
@@ -154,20 +168,9 @@ export function createRegisteredGatewayResponderEmergencyPanelTransport(options:
       if (related.length) throw new Error('emergency_panel_response_invalid')
       return { code: panelCode, answers: decodeEmergencySupportAnswers(panelCode, subject, flat) }
     }
-    const references = decodeEmergencyDiagnosisSelection(subject, flat)
-    const diagnoses = related.map((row, index) => {
-      const resource = row.resource as { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } } | undefined
-      const reference = `Condition/${resource?.id}`
-      const claims = resource?.meta?.claims
-      const codes = claims?.[ConditionClaim.Code]
-      if (row.type !== 'Condition' || resource?.resourceType !== 'Condition' || reference !== references[index]
-        || !claims || Object.keys(claims).length !== 1 || !Array.isArray(codes)
-        || codes.length !== 1 || typeof codes[0] !== 'string' || !codes[0]) {
-        throw new Error('emergency_panel_diagnosis_receipt_invalid')
-      }
-      return { reference, code: codes[0] }
-    })
-    if (diagnoses.length !== references.length) throw new Error('emergency_panel_diagnosis_receipt_invalid')
+    if (related.some(row => row.type !== 'Condition')) throw new Error('emergency_panel_diagnosis_receipt_invalid')
+    const diagnoses = parseConditionCodeEvidence(subject, snapshot.resource.meta.claims,
+      related.map(row => row.resource as DraftResponseResource))
     return { code: panelCode, diagnoses }
   }
 }
@@ -270,6 +273,27 @@ function validateDraftEditorReceipt(resource: DraftResponseResource | undefined,
 }
 
 type DraftResponseResource = { resourceType?: string; id?: string; meta?: { claims?: Record<string, unknown> } }
+
+function parseConditionCodeEvidence(subject: string, claims: Readonly<Record<string, readonly string[]>>,
+  resources: readonly DraftResponseResource[] | undefined): PortalEmergencyConditionCode[] {
+  const flat = Object.fromEntries(Object.entries(claims).map(([name, [value]]) => [name, value]))
+  const references = decodeEmergencyDiagnosisSelection(subject, flat)
+  if (!Array.isArray(resources) || resources.length !== references.length) {
+    throw new Error('emergency_panel_diagnosis_receipt_invalid')
+  }
+  return resources.map((resource, index) => {
+    const reference = `Condition/${resource?.id}`
+    const claims = resource?.meta?.claims
+    const codes = claims?.[ConditionClaim.Code]
+    if (resource?.resourceType !== 'Condition' || reference !== references[index]
+      || !claims || Object.keys(claims).length !== 1 || !Array.isArray(codes)
+      || codes.length !== 1 || typeof codes[0] !== 'string' || !codes[0]) {
+      throw new Error('emergency_panel_diagnosis_receipt_invalid')
+    }
+    return { reference, code: codes[0] }
+  })
+}
+
 
 function parseResponse(body: unknown, input: DraftRequest) {
   const [entry, extra] = gatewayResponseEntries(body)

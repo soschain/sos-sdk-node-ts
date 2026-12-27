@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { buildDemoWorkspaceScope } from 'sos-data-utils-ts/demo-workspace-scope'
-import { createPortalDemoExchangeHandler } from '../dist/portal-demo-exchange.js'
+import { createPortalDemoExchangeHandler, PortalDemoExchangeClient } from '../dist/portal-demo-exchange.js'
 
 test('checks the peer credential before resolving the exact card and task', async () => {
   const bearer = randomBytes(32).toString('base64url')
@@ -45,4 +45,23 @@ test('binds a delegated draft command to the authenticated peer and exact select
   }))
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { result: receipt })
+})
+
+test('receives an approved diagnosis panel through the peer as code-only evidence', async () => {
+  const bearer = randomBytes(32).toString('base64url')
+  const scope = buildDemoWorkspaceScope({ deployment:'test', network:'demo', portalFamily:'soschain', tenantId:'demo-soschain' })
+  const subjectIdentifier = `urn:uuid:${randomUUID()}`
+  const participant = {actorIdentifier:`urn:uuid:${randomUUID()}`}
+  const taskReference = `Task/${randomUUID()}`
+  const diagnosis = {reference:`Condition/${randomBytes(32).toString('hex')}`,code:'http://snomed.info/sct|35919005'}
+  let diagnoses = [diagnosis]
+  const handler = createPortalDemoExchangeHandler({ scope, bearer, emergencyPanelReadProvider: async input => {
+    assert.deepEqual(input, { scope, subjectIdentifier, taskReference, participant })
+    return [{code:'101601-3', diagnoses}]
+  } })
+  const client = new PortalDemoExchangeClient({baseUrl:'https://example.test', bearer, fetchImpl: (url,init)=>handler(new Request(url,init))})
+  const read = () => client.readEmergencyPanels(scope,subjectIdentifier,participant,taskReference)
+  assert.deepEqual(await read(),[{code:'101601-3',diagnoses:[diagnosis]}])
+  diagnoses = [{...diagnosis, note:'Private clinical prose'}]
+  await assert.rejects(read(),/demo_emergency_panel_response_invalid/u)
 })
