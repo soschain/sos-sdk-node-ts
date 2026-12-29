@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin FHIR Data Utils 0.8.8 for the published encounter-bound clinical invoice and claim contracts.
+
 - Connect the configured indexed clinical invoice authority to the reusable encrypted verification BFF. Check the pinned PDF and FHIR selection before obtaining its transport and reject an opt-in using an older SDK.
 
 - Add registered publication history paging and an explicit withdrawn-notice filter using the current publisher authorization.

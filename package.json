@@ -205,7 +205,7 @@
     "@simplewebauthn/server": "13.3.2",
     "antifraud-data-utils-ts": "0.4.6",
     "express": "4.22.3",
-    "fhir-data-utils-ts": "0.8.7",
+    "fhir-data-utils-ts": "0.8.8",
     "livekit-server-sdk": "2.19.2",
     "sos-data-utils-ts": "0.8.17",
     "sos-sdk-core-ts": "0.8.9",
