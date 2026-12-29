@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow the configured professional invoice authority to select a registered delegated transport. Require the installed Antifraud SDK to support delegated Communications and recheck the exact grant before the BFF uses it.
+
 - Pin published Antifraud Data Utils 0.9.0 for the organization publication wire contract.
 
 - Send and read organization-only publication revisions through the registered employee transport. Bind private operations to the authenticated legal organization and confirm the exact version in the signed receipt.
