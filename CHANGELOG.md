@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read final FHIR ClaimResponse adjudication from an enrolled payer under current billing authority, with exact response, claim, patient, payer and optional version correlation. Support an optional independent benefit projection on correlated eligibility answers.
+
 - Admit an emergency payer eligibility inquiry through the assigned human triage task and current clinical custody. Recheck the exact task and separate coverage-disclosure authority before sending and after receiving an answer. Keep care transitions independent.
 
 - Query a configured payer for FHIR R4 coverage eligibility and correlate completed responses to the exact request. Preserve confirmed inactive coverage separately from an unavailable answer.
