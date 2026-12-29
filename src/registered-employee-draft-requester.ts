@@ -176,11 +176,12 @@ export async function openRegisteredEmployeePublicNotifications(
   return datasetName
  }
 
- function exchange(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',entry:Row) {
+ function exchange(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',entry:Row,
+  publicNoticeHistory?:Readonly<{beforeSequence?:number}>) {
   const path=buildTenantResourceActionPath({...routeContext,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType,action})
   const thid=randomUUID()
   return check(()=>transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body:{
-   resourceType:'Bundle',type:'batch',data:[entry],
+   resourceType:'Bundle',type:'batch',data:[entry],...(publicNoticeHistory?{publicNoticeHistory}:{}),
   }},providerDid))
  }
 
@@ -200,43 +201,93 @@ export async function openRegisteredEmployeePublicNotifications(
   return {result,stored}
  }
 
- async function readNotices(dataset: string, id?: string) {
+ function readNotice(entry: Row, datasetName: string, id?: string) {
+  try {
+   const resource = own(entry.resource)
+   const noticeId = text(resource.id)
+   const claims = own(own(resource.meta).claims) as PublicNotificationClaims
+   if (resource.resourceType !== 'CommunicationRequest' || !/^[A-Za-z0-9.-]{1,64}$/u.test(noticeId)
+     || (id && id !== noticeId)
+     || publicationClaim(claims, PublicAlertOperationalClaim.DatasetName) !== datasetName
+     || publicationClaim(claims, CommunicationRequestClaim.Requester) !== practitionerRoleReference
+     || publicationClaim(claims, CommunicationRequestClaim.InformationProvider) !== organizationReference) {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   const status = publicationClaim(claims, CommunicationRequestClaim.Status)
+   const subject = publicationClaim(claims, CommunicationRequestClaim.Note)
+   const publishedAt = publicationClaim(claims, CommunicationRequestClaim.AuthoredOn)
+   const validUntil = publicationClaim(claims, CommunicationRequestClaim.OccurrencePeriodEnd)
+   if ((status !== 'active' && status !== 'revoked') || !subject
+     || !Number.isFinite(Date.parse(publishedAt)) || !(Date.parse(validUntil) > Date.parse(publishedAt))) {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return {claims, summary:{id:noticeId,datasetName,subject,status,publishedAt,validUntil}}
+  } catch (error) {
+   if (error instanceof StoredProfileStateInvalidError) throw new RegisteredPublicNotificationGatewayError(502)
+   throw error
+  }
+ }
+
+ function noticeQuery(id: string, datasetName: string, filters: Record<string, string> = {}) {
+  return {resource:{resourceType:'CommunicationRequest',id,meta:{claims:{
+   [PublicAlertOperationalClaim.DatasetName]:datasetName,
+   [CommunicationRequestClaim.Requester]:practitionerRoleReference,
+   ...filters,
+  }}}}
+ }
+
+ async function readNotices(dataset: string, id?: string, status: 'active' | 'revoked' = 'active') {
   const datasetName = requireDataset(dataset)
-  const result = await exchange('CommunicationRequest','_search',{
-   resource:{resourceType:'CommunicationRequest',id:'notice-search',meta:{claims:{
-    [PublicAlertOperationalClaim.DatasetName]:datasetName,
-    [CommunicationRequestClaim.Requester]:practitionerRoleReference,
-    ...(id?{[CommunicationRequestClaim.Identifier]:`urn:uuid:${id}`}:{[CommunicationRequestClaim.Status]:'active'}),
-   }}},
-  })
+  const result = await exchange('CommunicationRequest','_search',noticeQuery('notice-search', datasetName,
+   id?{[CommunicationRequestClaim.Identifier]:`urn:uuid:${id}`}:{[CommunicationRequestClaim.Status]:status}))
   const seen = new Set<string>()
   return gatewayResponseEntries(result.poll.body).map(entry => {
-   try {
-    const resource = own(entry.resource)
-    const noticeId = text(resource.id)
-    const claims = own(own(resource.meta).claims) as PublicNotificationClaims
-    if (resource.resourceType !== 'CommunicationRequest' || !/^[A-Za-z0-9.-]{1,64}$/u.test(noticeId)
-      || (id && id !== noticeId) || seen.has(noticeId)
-      || publicationClaim(claims, PublicAlertOperationalClaim.DatasetName) !== datasetName
-      || publicationClaim(claims, CommunicationRequestClaim.Requester) !== practitionerRoleReference
-      || publicationClaim(claims, CommunicationRequestClaim.InformationProvider) !== organizationReference) {
-     throw new RegisteredPublicNotificationGatewayError(502)
-    }
-    const status = publicationClaim(claims, CommunicationRequestClaim.Status)
-    const subject = publicationClaim(claims, CommunicationRequestClaim.Note)
-    const publishedAt = publicationClaim(claims, CommunicationRequestClaim.AuthoredOn)
-    const validUntil = publicationClaim(claims, CommunicationRequestClaim.OccurrencePeriodEnd)
-    if ((status !== 'active' && (status !== 'revoked' || !id)) || !subject
-      || !Number.isFinite(Date.parse(publishedAt)) || !(Date.parse(validUntil) > Date.parse(publishedAt))) {
-     throw new RegisteredPublicNotificationGatewayError(502)
-    }
-    seen.add(noticeId)
-    return {claims, summary:{id:noticeId,datasetName,subject,status,publishedAt,validUntil}}
-   } catch (error) {
-    if (error instanceof StoredProfileStateInvalidError) throw new RegisteredPublicNotificationGatewayError(502)
-    throw error
-   }
+   const row = readNotice(entry, datasetName, id)
+   if (seen.has(row.summary.id) || (!id && row.summary.status !== status)) throw new RegisteredPublicNotificationGatewayError(502)
+   seen.add(row.summary.id)
+   return row
   })
+ }
+
+ async function readHistory(id: string, datasetName: string, beforeSequence?: number) {
+  const result = await exchange('CommunicationRequest', '_search', noticeQuery(id, datasetName),
+   beforeSequence === undefined ? {} : {beforeSequence})
+  try {
+   const body = own(own(result.poll.body).body)
+   const history = own(body.publicNoticeHistory)
+   const {hasUnarchivedHistory, nextBeforeSequence} = history
+   const rows = body.data
+   if (!Array.isArray(rows) || rows.length > 20 || typeof hasUnarchivedHistory !== 'boolean') {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   let previous: number | undefined
+   const revisions = rows.map((raw) => {
+    const entry = own(raw)
+    const {summary, claims} = readNotice(entry, datasetName, id)
+    const {sequence, recordedAt, publicationSecond} = own(own(entry.meta).publicNoticeRevision)
+    const versionId = publicationClaim(claims, publicationVersionClaim)
+    if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 0
+      || (beforeSequence !== undefined && sequence >= beforeSequence)
+      || (previous !== undefined && sequence !== previous - 1)
+      || !/^[A-Za-z0-9.-]{1,128}$/u.test(versionId)
+      || (recordedAt !== undefined && (typeof recordedAt !== 'string' || !Number.isFinite(Date.parse(recordedAt))))
+      || (publicationSecond !== undefined && (typeof publicationSecond !== 'number'
+        || !Number.isSafeInteger(publicationSecond) || publicationSecond < 1 || publicationSecond > 9_999_999_999))) {
+     throw new RegisteredPublicNotificationGatewayError(502)
+    }
+    previous = sequence
+    return {...summary, sequence, versionId, requester:practitionerRoleReference,
+     ...(recordedAt === undefined ? {} : {recordedAt}), ...(publicationSecond === undefined ? {} : {publicationSecond})}
+   })
+   if (nextBeforeSequence !== undefined && (typeof nextBeforeSequence !== 'number' || !Number.isSafeInteger(nextBeforeSequence)
+     || nextBeforeSequence < 1 || previous !== nextBeforeSequence || hasUnarchivedHistory)) {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return {revisions, hasUnarchivedHistory, ...(nextBeforeSequence === undefined ? {} : {nextBeforeSequence})}
+  } catch (error) {
+   if (error instanceof StoredProfileStateInvalidError) throw new RegisteredPublicNotificationGatewayError(502)
+   throw error
+  }
  }
 
  return Object.freeze({
@@ -252,8 +303,19 @@ export async function openRegisteredEmployeePublicNotifications(
     ||entry.claims[CommunicationRequestClaim.Status]!=='active')throw denied()
    return (await write('CommunicationRequest',entry)).result
   },
-  async listPublicNotifications(datasetName: string) {
-   return (await readNotices(datasetName)).map(({summary})=>summary)
+  async listPublicNotifications(datasetName: string, status: 'active' | 'revoked' = 'active') {
+   if (status !== 'active' && status !== 'revoked') throw denied()
+   return (await readNotices(datasetName, undefined, status)).map(({summary})=>summary)
+  },
+  async listPublicNotificationHistory({id,datasetName,beforeSequence}: Readonly<{
+   id:string;datasetName:string;beforeSequence?:number
+  }>) {
+   if (typeof id !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/u.test(id)
+     || (beforeSequence !== undefined && (typeof beforeSequence !== 'number'
+       || !Number.isSafeInteger(beforeSequence) || beforeSequence < 0))) {
+    throw new RegisteredPublicNotificationGatewayError(403)
+   }
+   return readHistory(id, requireDataset(datasetName), beforeSequence)
   },
   async withdrawPublicNotification({id,datasetName}: Readonly<{id:string;datasetName:string}>) {
    if (!/^[A-Za-z0-9.-]{1,64}$/u.test(id)) throw denied()
