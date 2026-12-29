@@ -66,3 +66,4 @@ export * from './approved-proof-of-age-vault.js';
 export * from './registered-appointment-reservation.js'
 
 export * from './payer-coverage-eligibility.js'
+export * from './payer-claim-adjudication.js'

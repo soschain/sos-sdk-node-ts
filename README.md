@@ -525,3 +525,32 @@ plus the `reference`. Each call signs a fresh proof for the tenant's
 `_present` endpoint. The response contains only `outcome`, and the Gateway
 consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
 [OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)
+
+
+### Payer adjudication readback
+
+Use `createPayerClaimAdjudicationClient` after the authenticated billing
+workflow has associated a payer response identifier with its submitted
+claim. The configured FHIR base belongs to the enrolled payer. The
+server supplies the approved response and optional version identifiers,
+patient, claim, scoped credential and a current-authorization check.
+Provide a trusted financial projection from the payer's coding profile.
+Only a correlated active, completed ClaimResponse for a claim reaches
+that projection. Lost authority or an unavailable result leaves the
+adjudication unknown. Eligibility, prior authorization, claim
+submission and payment settlement have their own operations.
+
+For an enrolled eligibility endpoint, `createPayerCoverageEligibilityClient`
+can also call an optional `projectBenefits` profile after correlating the
+response. A failed balance projection preserves the answered eligibility
+with unavailable benefits. The emergency operation continues to recheck its
+authorization before returning either result.
+
+The local payer exercise used an HTTP fixture and the shared FHIR
+projections before calling the protected Antifraud settlement manager.
+An unavailable payer produced no benefit or adjudication result.
+The fixture separately reported a deductible balance, an out-of-pocket
+balance and a coinsurance term, then returned final patient and insurer
+amounts in a completed response. The settlement test reconciled both
+direct payment and later insurer reimbursement against those final
+amounts. The exercise used synthetic payments and local Firestore.
