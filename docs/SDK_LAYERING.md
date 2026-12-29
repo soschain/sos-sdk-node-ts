@@ -98,6 +98,15 @@ rules and templates, and PAS for applicable prior authorization. PCT
 addresses estimates and price transparency. PDex addresses payer data
 exchange. Each integration has its own profile and endpoint requirements.
 
+The billing authority combines the enrolled payer's versioned
+`ClaimResponse` read with `readPayerInvoiceSettlement`. It selects the
+signed invoice, maps the commercial insurer to the FHIR payer and confirms
+current access to the invoice and decision. The FHIR responsibility
+projection supplies exact minor-unit amounts. The SDK returns the
+commercial references and amounts only when both reported amounts
+reconcile against the invoice total in the selected currency. The payment
+provider supplies separate evidence of settled transfers.
+
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
 [HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
 [HL7 Benefit Type Codes](https://terminology.hl7.org/7.4.0/en/CodeSystem-benefit-type.html)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Resolve commercial invoice settlement allocations using the exact final payer decision version and the signed invoice amount. Keep adjudication distinct from the transfer receipts.
+  The packed FHIR and Node SDKs drove a synthetic payer over HTTP into the local Antifraud Gateway and Firestore emulator. The trial reconciled direct payment and reimbursement, recovered the exact signed PDF during a payer outage, and verified access revocation and cross-tenant denial. The provider receipts were simulated.
+
 - Preserve the enrolled payer's projected benefit type through the authorized emergency query. The host can bind the FHIR Data Utils balance reader without duplicating its rules or casting the returned benefits.
   A local trial used the packed FHIR Data Utils balance reader with the synthetic veterinary payer, verified deductible and out of pocket amounts and coinsurance, denied a revoked responsible-person grant, and started care during payer unavailability.
 
