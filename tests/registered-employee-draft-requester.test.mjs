@@ -1,4 +1,4 @@
-// Flow contract: one draft-requester identity comes only from exact completed DCR consumption plus current PIN-sealed registered custody; phone/email, provider/route/role/installation, revision, lock and asynchronous races stay bound, expired invitations do not expire completed enrollment and no seed/token or active permission is returned. The publishing adapter binds each encrypted create to that same employee, organization and PractitionerRole.
+// Flow contract: completed registered enrollment and current PIN custody bind the employee, provider, route and installation. Encrypted publication writes and reads keep the verified organization, actor and exact revision bound through the whole exchange.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createHash} from 'node:crypto'
@@ -11,6 +11,7 @@ import { humanDonationNotificationTopics, PublicAlertOperationalClaim } from 'so
 import { createHostedDidWeb } from 'sos-data-utils-ts/hosted-did'
 import { getHealthcareRoleByClaim } from 'sos-data-utils-ts/healthcare-roles'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
+import {buildInstitutionalPublication} from 'antifraud-data-utils-ts/institutional-publication'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fixtures'
@@ -244,6 +245,80 @@ test('withdraws the exact registered notice from its signed current claims and w
  assert.equal(archived.status, 'revoked')
  assert.equal(seen.at(-1).message.body.data[0].resource.meta.claims[CommunicationRequestClaim.Status], 'revoked')
 
+})
+
+test('moves private organization revisions through signed custody and checks returned scope and exact identity', async () => {
+ const s = await setup()
+ const actor = `PractitionerRole/${s.profile.id}`
+ await s.vault.put(collections.profiles, {...s.profile, clinicalCreatorBinding:{
+  kind:'professional', role, authorIdentifier:`urn:uuid:${s.profile.id}`,
+  actorDids:[s.profile.actorDid], dcrClientIds:[s.profile.clientId],
+ }})
+ const context = {profile:{profileId:'synthetic-private-gateway'}, runtime:{runtimeId:'synthetic-private-gateway', runtimeType:'backend-service'}}
+ const recipientKey = s.profile.publicJwks.find(key => key.kty === 'OKP' && key.crv === 'ML-KEM-768')
+ assert.ok(recipientKey)
+ const peer = new OrganizationRegistrationWallet({resolveRecipientJwk:async () => recipientKey})
+ await peer.provisionCommunicationKeys(context, seed)
+ const keys = peer.getPublicJwks(context)
+ const scope = {
+  publisher:providerDid, organization:`urn:org:tax:${safe.organizationBusinessNumber}`,
+  jurisdiction:routeContext.jurisdiction, sector:routeContext.sector,
+ }
+ const draft = {
+  id:safe.wearableUuid, version:'private-revision-one', action:'publish', topic:'office-notices',
+  title:'Staff rota', text:'Review the schedule.', publishedAt:now().toISOString(), changedAt:now().toISOString(),
+  recipients:[actor],
+ }
+ const {recipients, ...notice} = draft
+ const normalized = {...notice, ...scope, actor, audience:{type:'organization', recipients}}
+ const seen = []
+ let pending
+ let substitute
+ const opened = await api.openRegisteredEmployeePublicNotifications({...s.options,
+  resolveGateway:()=>({
+   resolveRecipientJwk:async()=>keys.encryption, resolveGatewaySigningJwk:async()=>keys.signing,
+   smartTokenVerification:{algorithm:'ES384', resolveSigningJwk:async()=>{throw new Error('unexpected SMART grant')}},
+  }),
+  fetchImpl:async(url, init)=>{
+   const path = new URL(url).pathname
+   const {content:message} = await peer.unpackWithContext(new URLSearchParams(init.body).get('request'), {context})
+   if (!path.endsWith('-response')) {
+    assert.equal(message.iss, s.profile.actorDid)
+    assert.equal(message.client_id, s.profile.clientId)
+    assert.deepEqual(Object.keys(message.body), ['organizationPublication'])
+    pending = {path, message}
+    seen.push(pending)
+    return new Response(null, {status:202})
+   }
+   assert.equal(message.thid, pending.message.thid)
+   const operation = pending.message.body.organizationPublication
+   const outcome = operation.scope ? {scope:substitute === 'coverage' ? {...scope, jurisdiction:'ES-MD'} : scope}
+    : operation.document ? {id:draft.id, version:substitute === 'receipt' ? 'wrong-version' : draft.version, status:'created'}
+    : {document:buildInstitutionalPublication({...normalized, ...(substitute === 'organization'
+     ? {organization:'urn:org:tax:another'} : substitute === 'version' ? {version:'wrong-version'} : {})})}
+   const response = await peer.packForRecipientWithContext({
+    iss:providerDid, aud:s.profile.actorDid, thid:message.thid, body:{organizationPublication:outcome},
+   }, s.profile.actorDid, {context})
+   return Response.json({response})
+  },
+ }, {...s.input, idToken:'synthetic-firebase-token'})
+ assert.deepEqual(await opened.writeOrganizationPublication(draft), {id:draft.id, version:draft.version, status:'created'})
+ assert.ok(seen[0].path.endsWith('/CommunicationRequest/_search'))
+ assert.ok(seen[1].path.endsWith('/CommunicationRequest/_batch'))
+ assert.deepEqual(seen[1].message.body.organizationPublication.document, buildInstitutionalPublication(normalized))
+ const selected = {id:draft.id, version:draft.version}
+ assert.deepEqual(await opened.readOrganizationPublication(selected), normalized)
+ assert.deepEqual(seen.at(-1).message.body.organizationPublication, selected)
+ for (const category of ['organization', 'version', 'coverage']) {
+  substitute = category
+  await assert.rejects(opened.readOrganizationPublication(selected), {status:502})
+ }
+ substitute = 'receipt'
+ await assert.rejects(opened.writeOrganizationPublication(draft), {status:502})
+ await s.vault.delete(collections.walletSessions, s.session.id)
+ const requests = seen.length
+ await assert.rejects(opened.readOrganizationPublication(selected), api.RegisteredEmployeeDraftRequesterDeniedError)
+ assert.equal(seen.length, requests)
 })
 
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{

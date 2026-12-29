@@ -397,6 +397,14 @@ does not infer clinical permission from inbox membership. Hosts use
 `portalCareResourcesCollection(scopeKey)` from `portal-care-vault` when querying
 that existing vault collection, then verify current card generations and TTL.
 
+The registered employee notification client supports
+`writeOrganizationPublication(draft)` and `readOrganizationPublication({id, version})`.
+It obtains the legal organization from the authenticated Gateway scope and
+binds writes to the registered PractitionerRole. The encrypted write receipt
+must match the submitted publication and revision. Exact reads validate the
+same scope and current validity. The Gateway checks the current recipient
+audience before returning the private document.
+
 `OrganizationWorkforceVaultProvider` and `OrganizationCatalogVaultProvider`
 are server-side providers over an injected `TransactionalVaultRepository`.
 The host supplies the fully scoped collection and verifies the protected

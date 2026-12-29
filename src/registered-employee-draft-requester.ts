@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
+import {buildInstitutionalPublication,readInstitutionalPublication,type InstitutionalPublication} from 'antifraud-data-utils-ts/institutional-publication'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb,normalizeActorContact,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import type {RegisteredEmployeeDraftRequester} from 'sos-data-utils-ts/registered-employee-draft-requester-contract'
 import {EmployeeActivationGrantVersions} from 'sos-data-utils-ts/employee-routing'
@@ -146,6 +147,9 @@ export class RegisteredPublicNotificationGatewayError extends Error {
 
 type PublicNotificationClaims = Readonly<Record<string, string | readonly string[]>>
 type PublicNotificationEntry = Readonly<{id:string;claims:PublicNotificationClaims}>
+export type OrganizationPublicationDraft = Omit<InstitutionalPublication,'publisher'|'organization'|'jurisdiction'|'sector'|'actor'|'audience'>
+ & Readonly<{recipients:readonly string[]}>
+const publicationIdPattern = /^[A-Za-z0-9.-]{1,64}$/u
 const publicationVersionClaim = 'CommunicationRequest.meta.versionId'
 
 function publicationClaim(claims: PublicNotificationClaims, key: string): string {
@@ -176,13 +180,43 @@ export async function openRegisteredEmployeePublicNotifications(
   return datasetName
  }
 
- function exchange(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',entry:Row,
-  publicNoticeHistory?:Readonly<{beforeSequence?:number}>) {
+ function exchangeEnvelope(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',body:Row) {
   const path=buildTenantResourceActionPath({...routeContext,version:'v1',section:'organization',format:'org.hl7.fhir.r5',resourceType,action})
   const thid=randomUUID()
-  return check(()=>transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body:{
+  return check(()=>transport.exchange(path,{thid,jti:thid,iss:actorDid,aud:providerDid,client_id:clientId,body},providerDid))
+ }
+
+ function exchange(resourceType:'DocumentReference'|'CommunicationRequest',action:'_batch'|'_search',entry:Row,
+  publicNoticeHistory?:Readonly<{beforeSequence?:number}>) {
+  return exchangeEnvelope(resourceType,action,{
    resourceType:'Bundle',type:'batch',data:[entry],...(publicNoticeHistory?{publicNoticeHistory}:{}),
-  }},providerDid))
+  })
+ }
+
+ async function exchangeOrganizationPublication(action:'_batch'|'_search',operation:Row) {
+  const result = await exchangeEnvelope('CommunicationRequest',action,{organizationPublication:operation})
+  try {
+   const body = own(own(result.poll.body).body)
+   if (Object.keys(body).length === 1) return own(body.organizationPublication)
+  } catch (error) {
+   if (!(error instanceof StoredProfileStateInvalidError)) throw error
+  }
+  throw new RegisteredPublicNotificationGatewayError(502)
+ }
+
+ async function readOrganizationScope() {
+  const outcome = await exchangeOrganizationPublication('_search',{scope:true})
+  const raw = outcome.scope
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(outcome).length !== 1) {
+   throw new RegisteredPublicNotificationGatewayError(502)
+  }
+  const scope = raw as Row
+  if (scope.publisher !== providerDid || scope.jurisdiction !== jurisdiction || scope.sector !== sector
+   || typeof scope.organization !== 'string' || scope.organization.length > 512
+   || !/^urn:[a-z0-9][a-z0-9-]*:[^\s\p{Cc}\p{Bidi_Control}]+$/u.test(scope.organization)) {
+   throw new RegisteredPublicNotificationGatewayError(502)
+  }
+  return {publisher:providerDid,organization:scope.organization,jurisdiction,sector}
  }
 
  async function write(resourceType:'DocumentReference'|'CommunicationRequest',entry:PublicNotificationEntry,ifMatch?:string) {
@@ -302,6 +336,39 @@ export async function openRegisteredEmployeePublicNotifications(
     ||entry.claims[CommunicationRequestClaim.InformationProvider]!==organizationReference
     ||entry.claims[CommunicationRequestClaim.Status]!=='active')throw denied()
    return (await write('CommunicationRequest',entry)).result
+  },
+  async writeOrganizationPublication({recipients,...draft}:OrganizationPublicationDraft) {
+   if (typeof draft.id !== 'string' || !publicationIdPattern.test(draft.id)) throw denied()
+   const scope = await readOrganizationScope()
+   const document = buildInstitutionalPublication({...draft,...scope,actor:practitionerRoleReference,
+    audience:{type:'organization',recipients}})
+   const receipt = await exchangeOrganizationPublication('_batch',{document})
+   const {id,version,status} = receipt
+   if (Object.keys(receipt).length !== 3 || id !== draft.id || version !== draft.version
+    || (status !== 'created' && status !== 'updated' && status !== 'unchanged')) {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return {id,version,status}
+  },
+  async readOrganizationPublication({id,version}:Readonly<{id:string;version?:string}>) {
+   if (typeof id !== 'string' || !publicationIdPattern.test(id)
+    || (version !== undefined && (typeof version !== 'string' || !version || version.length > 512
+      || /[\s\p{Cc}\p{Bidi_Control}]/u.test(version)))) throw denied()
+   const scope = await readOrganizationScope()
+   const outcome = await exchangeOrganizationPublication('_search',{id,...(version === undefined ? {} : {version})})
+   let notice
+   try { notice = readInstitutionalPublication(outcome.document) }
+   catch { throw new RegisteredPublicNotificationGatewayError(502) }
+   const time = (options.now?.() ?? new Date()).getTime()
+   if (Object.keys(outcome).length !== 1 || notice.id !== id || (version !== undefined && notice.version !== version)
+    || notice.publisher !== scope.publisher || notice.organization !== scope.organization
+    || notice.jurisdiction !== scope.jurisdiction || notice.sector !== scope.sector
+    || notice.audience.type !== 'organization' || notice.action === 'withdraw'
+    || !Number.isFinite(time) || Date.parse(notice.changedAt) > time
+    || (notice.expiresAt && Date.parse(notice.expiresAt) <= time)) {
+    throw new RegisteredPublicNotificationGatewayError(502)
+   }
+   return notice
   },
   async listPublicNotifications(datasetName: string, status: 'active' | 'revoked' = 'active') {
    if (status !== 'active' && status !== 'revoked') throw denied()
