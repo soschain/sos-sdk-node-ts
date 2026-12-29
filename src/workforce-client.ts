@@ -215,6 +215,38 @@ export async function openRegisteredWorkforceController(
  })
 }
 
+/** Resolve invoice originals from an Order already authenticated by the controller transport. */
+export function readConfirmedSandboxLicenseOrder(
+ confirmed:Awaited<ReturnType<WorkforceClient['confirmLicenseOrder']>>,
+ {offerId,tenantId,issuerReference}:Readonly<{offerId:string;tenantId:string;issuerReference:string}>,
+){
+ const recipientReference=`urn:tenant:${tenantId}`
+ const value=confirmed.receipt.claims
+ const invoiceIdentifier=text(value[Order.PartOfInvoice])
+ const acceptedOffer=value[Order.AcceptedOfferIdentifier]??value[Order.AcceptedOfferIdentifier.slice('org.schema.'.length)]
+ const entries=gatewayResponseEntries(confirmed.result.poll.body)
+  .filter(row=>row.type===GatewayResponseEntryTypes.OrganizationOrder)
+ const entry=entries[0]
+ const payload=record(entry?.resource)
+ if(confirmed.offerId!==offerId||acceptedOffer!==offerId||entries.length!==1
+  ||!/^[A-Za-z0-9.-]{1,64}$/u.test(invoiceIdentifier)||value[Order.PaymentMethod]!=='Stripe'
+  ||value[Organization.AlternateName]!==tenantId||String(record(entry?.response)?.status)!=='201'
+  ||payload?.resourceType!=='Bundle'||payload.type!=='collection'||!Array.isArray(payload.entry)){
+  throw new Error('workforce_sandbox_license_invoice_invalid')
+ }
+ const invoices=payload.entry.map(row=>record(record(row)?.resource)).filter(row=>row?.resourceType==='Invoice')
+ const invoice=invoices[0]
+ if(invoices.length!==1||invoice?.status!=='issued'||record(invoice.issuer)?.reference!==issuerReference
+  ||record(invoice.recipient)?.reference!==recipientReference||record(invoice.subject)?.reference!==recipientReference
+  ||!Array.isArray(invoice.identifier)||!invoice.identifier.some(identifier=>record(identifier)?.value===invoiceIdentifier)){
+  throw new Error('workforce_sandbox_license_invoice_invalid')
+ }
+ const {meta,...collection}=payload
+ return {offerId:confirmed.offerId,receipt:confirmed.receipt,issuedInvoice:{
+  invoiceIdentifier,issuerReference,recipientReference,collection:structuredClone(collection),
+ }}
+}
+
 /**
  * Independent staff/licence and recipient device transport. The BFF supplies
  * already opened wallet custody and server-verified contacts; GW alone checks
@@ -699,32 +731,11 @@ export class WorkforceClient{
   }
   const {ctx}=this.controller()
   const issuerReference=this.registry().configuration.hostDid
-  const recipientReference=`urn:tenant:${ctx.tenantId}`
   const confirmed=await this.confirmLicenseOrder({offerId,additionalClaims:{
    [Order.PaymentMethod.slice('org.schema.'.length)]:'Stripe',
    [Order.PartOfInvoice.slice('org.schema.'.length)]:checkoutSessionId,
   }},pollOptions)
-  const value=confirmed.receipt.claims
-  const invoiceIdentifier=text(value[Order.PartOfInvoice])
-  const entry=gatewayResponseEntries(confirmed.result.poll.body)
-   .find(row=>row.type===GatewayResponseEntryTypes.OrganizationOrder)
-  const payload=record(entry?.resource)
-  if(!/^[A-Za-z0-9.-]{1,64}$/u.test(invoiceIdentifier)||value[Order.PaymentMethod]!=='Stripe'
-   ||value[Organization.AlternateName]!==ctx.tenantId||String(record(entry?.response)?.status)!=='201'
-   ||payload?.resourceType!=='Bundle'||payload.type!=='collection'||!Array.isArray(payload.entry)){
-   throw new Error('workforce_sandbox_license_invoice_invalid')
-  }
-  const invoices=payload.entry.map(row=>record(record(row)?.resource)).filter(row=>row?.resourceType==='Invoice')
-  const invoice=invoices[0]
-  if(invoices.length!==1||invoice?.status!=='issued'||record(invoice.issuer)?.reference!==issuerReference
-   ||record(invoice.recipient)?.reference!==recipientReference||record(invoice.subject)?.reference!==recipientReference
-   ||!Array.isArray(invoice.identifier)||!invoice.identifier.some(identifier=>record(identifier)?.value===invoiceIdentifier)){
-   throw new Error('workforce_sandbox_license_invoice_invalid')
-  }
-  const {meta,...collection}=payload
-  return {offerId:confirmed.offerId,receipt:confirmed.receipt,issuedInvoice:{
-   invoiceIdentifier,issuerReference,recipientReference,collection:structuredClone(collection),
-  }}
+  return readConfirmedSandboxLicenseOrder(confirmed,{offerId,tenantId:ctx.tenantId,issuerReference})
  }
  /** Host registry target is explicit and separate from the immutable tenant provider. */
  async organizationLifecycle(input:Readonly<{action:'status'|'disable'|'enable'|'purge'}>,pollOptions?:PollOptions){

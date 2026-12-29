@@ -41,6 +41,11 @@ zero-EUR invoice have different receipt statuses. Only the expected receipt
 fields enter the document index. The original receipt bytes are preserved.
 The approved delivery service must still match the issuer and recipient,
 and delivery succeeds after registering the organization's proof.
+When a portal has already confirmed the Order with its authenticated workforce
+client, use `dispatchConfirmedSandboxLicenseInvoice` with that server-side
+result, the expected Offer, the current tenant and the enrolled host issuer.
+This uses the same invoice and payment evidence checks without resubmitting
+the checkout in the delivery call.
 
 `changeEmployee` preserves current DELETE/POST batch and explicit purge paths.
 `revokeDevice` targets one exact licence and client. Neither expands a wildcard
