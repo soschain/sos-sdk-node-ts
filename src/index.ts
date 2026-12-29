@@ -71,5 +71,6 @@ export * from './registered-appointment-reservation.js'
 
 export * from './payer-coverage-eligibility.js'
 export * from './payer-claim-adjudication.js'
+export * from './clinical-billing-encounter.js'
 export * from './payer-claim-submission.js'
 export * from './payer-pas-inquiry.js'
