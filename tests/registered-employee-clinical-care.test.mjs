@@ -1,4 +1,4 @@
-// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {once} from 'node:events'
@@ -88,6 +88,8 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
    if(state.fault==='version')delete row.meta.claims['Task.meta.versionId']
    if(state.fault==='owner')row.meta.claims[T.Owner]='Group/foreign'
    body={data:[{resource:row,response:{status:'200'}}]}
+  }else if(state.fault==='batch_conflict'){
+   body={data:[{response:{status:'412'}}]}
   }else body={data:state.fault==='missing_receipt'?[]:[{response:{status:'200'}}]}
   const response={iss:state.fault==='issuer'?`${providerDid}:foreign`:providerDid,aud:state.fault==='audience'?`${actorDid}:foreign`:actorDid,thid:state.fault==='thread'?'unrelated-thread':job.message.thid,body}
   const responsePacked=await peer.packForRecipientWithContext(response,actorDid,{context:peerContext});await state.afterDecrypt?.()
@@ -152,6 +154,20 @@ test('rejects native FHIR siblings, non-scalar Task claims and missing Task vers
 test('never claims a mutation after GW-owned licence denial or a conditional version conflict',async()=>{
  const Client=need()
  for(const fault of ['licence','conflict']){const s=await fixture();s.state.fault=fault;await assert.rejects(()=>new Client(s.options).transitionEmergencyTriageTask(s.input,{taskReference:`Task/${taskId}`,action:'acknowledge'}));assert.equal(s.state.mutations.length,0)}
+})
+test('requires a successful signed batch receipt before reporting triage completion',async()=>{
+ const Client=need()
+ for(const fault of ['batch_conflict','missing_receipt']){
+  const s=await fixture()
+  s.task.meta.claims[T.Status]='in-progress'
+  s.task.meta.claims[T.Owner]=s.authorization.memberPractitionerRoleReference
+  s.state.fault=fault
+  await assert.rejects(
+   ()=>new Client(s.options).transitionEmergencyTriageTask(s.input,{taskReference:`Task/${taskId}`,action:'complete'}),
+   fault==='batch_conflict' ? {reason:'gateway_denied',status:412} : {reason:'triage_transition_failed',status:502},
+  )
+  assert.equal(s.state.mutations.length,1)
+ }
 })
 test('rechecks current profile/PIN and Consent after asynchronous request/response work before releasing results',async()=>{
  const Client=need()

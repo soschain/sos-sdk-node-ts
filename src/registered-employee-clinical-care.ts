@@ -525,7 +525,10 @@ export class RegisteredEmployeeClinicalCareClient{
   const current=readEmergencyTriageTask(row.entry),routing=this.#options.triageRouting
   if(current.ownerReference!==(action==='acknowledge'?routing.professionalGroupReference:opened.before.responder))throw denied('triage_owner_required')
   const entry=transitionEmergencyTriageTask({taskEntry:row.entry,action:action as EmergencyTriageAction,responderReference:opened.before.responder,...(action==='escalate'?{escalationOwnerReference:reference(routing.escalationGroupReference,'Group')}:{}),occurredAt:this.#now().toISOString()})
-  await opened.exchange('_batch',{resourceType:'Bundle',type:'batch',data:[{type:'Task-v5.0.0',id:entry.entryId,resource:{resourceType:'Task',id:entry.entryId,meta:{claims:entry.claims}},request:{method:'PUT',url:entry.reference,ifMatch:`W/"${row.versionId}"`}}]})
-  await opened.guard();return Object.freeze({entry,previousVersionId:row.versionId})
+  const receipt=await opened.exchange('_batch',{resourceType:'Bundle',type:'batch',data:[{type:'Task-v5.0.0',id:entry.entryId,resource:{resourceType:'Task',id:entry.entryId,meta:{claims:entry.claims}},request:{method:'PUT',url:entry.reference,ifMatch:`W/"${row.versionId}"`}}]})
+  const outcome = summarizeBundleResponse(receipt)
+  if (outcome.totalOperations !== 1 || outcome.successfulOperations !== 1) throw denied('triage_transition_failed', 502)
+  await opened.guard()
+  return Object.freeze({entry,previousVersionId:row.versionId})
  }
 }
