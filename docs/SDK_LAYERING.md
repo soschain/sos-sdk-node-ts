@@ -98,6 +98,28 @@ rules and templates, and PAS for applicable prior authorization. PCT
 addresses estimates and price transparency. PDex addresses payer data
 exchange. Each integration has its own profile and endpoint requirements.
 
+Use `createPayerPriorAuthorizationInquiryClient` for a manual PAS 2.2.1
+inquiry when a clinician or billing worker needs to retrieve the review
+of an existing authorization. The trusted host supplies the validated
+FHIR R4 inquiry Bundle, the authorized original claim and service item,
+and an audience-specific credential for the enrolled payer. The SDK posts
+the Bundle to `Claim/$inquire` and selects one response from the returned
+Parameters. The returned review action is scoped to the patient, payer,
+focal coverage, claim and service item. The host resolves a replaced claim
+through its authoritative mapping before selecting that later claim.
+An unlinked response or an ambiguous match stays unavailable.
+[HL7 Da Vinci PAS inquiry operation](https://hl7.org/fhir/us/davinci-pas/en/OperationDefinition-Claim-inquiry.html)
+
+The operation returns the payer's item review code and optional review
+reference. A completed exchange can carry a pending item review. Starting
+emergency care, submitting authorization requests, tracking subscription
+notifications and reconciling final invoice amounts remain independent
+operations. Local HTTP tests exercise completed and pending reviews,
+outage, access withdrawal and rejection of a final billing response on
+the inquiry route. Hosted payer profiles and clinical portal integration
+require their own acceptance evidence.
+[HL7 Da Vinci PAS technical specification](https://hl7.org/fhir/us/davinci-pas/en/specification.html)
+
 The billing authority combines the enrolled payer's versioned
 `ClaimResponse` read with `readPayerInvoiceSettlement`. It selects the
 signed invoice, maps the commercial insurer to the FHIR payer and confirms

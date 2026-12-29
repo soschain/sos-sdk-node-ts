@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Query an enrolled Da Vinci PAS endpoint for the review action on one authorized claim item. Preserve pending results and keep the response separate from invoice adjudication and emergency triage.
+
 - Require an enrolled commercial insurer and a billing-authority binding to the exact tenant, recipient, issuer, signed invoice version and PDF before a payer decision can supply settlement amounts.
 
 - Compose portal PDF and FHIR invoice reads under one request-scoped selection of the exact version, authorized disclosure or index, and signed original. Preserve PDF access when projection data is unavailable.
