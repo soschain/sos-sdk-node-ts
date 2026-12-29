@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require one successful signed Gateway operation receipt before reporting that the assigned responder updated an emergency Task.
+
 - Accept the trusted billing authority's clinical organization mapping when projecting a verified invoice into FHIR. Keep the PDF bound to the commercial issuer.
 
 - Add registered workforce client methods for publishing organization locations and departments through the existing directory routes.
