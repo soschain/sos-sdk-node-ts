@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Query a configured payer for FHIR R4 coverage eligibility and correlate completed responses to the exact request. Preserve confirmed inactive coverage separately from an unavailable answer.
+
 ## 0.11.1 - 2026-12-27
 
 - Read active and confirmed clinical statuses from the claims-derived FHIR document. Pin SOS Data 0.8.16 and SOS SDK Core 0.8.9.
