@@ -556,6 +556,28 @@ consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
 [OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)
 
 
+## Payer coverage requirements discovery
+
+`createPayerCoverageRequirementsClient` sends one R4 draft ServiceRequest and
+its authorized primary Coverage to a configured Da Vinci CRD 2.2.1 order-sign
+CDS Hooks service. Configure the exact payer endpoint and prefetch key declared
+for direct Coverage retrieval. Supply the current EHR order, patient, Encounter,
+clinician context and authorized payer token through trusted server-side
+configuration. The client sends no EHR access token in the hook body.
+
+A usable response updates the selected ServiceRequest only with a coverage
+information extension. The client returns the payer's coverage code, prior
+authorization and documentation codes when supplied, assertion date and trace
+identifier. It rechecks current authority before disclosing the result. The
+payer's cards and order changes remain outside this response. Keep clinical
+care, documentation requests, authorization, claim adjudication and final
+payment within their own workflows. The SDK acceptance test uses a local
+payer fixture. CH portal integration and payer enrollment have separate gates.
+
+- [CRD supported hooks](https://hl7.org/fhir/us/davinci-crd/2.2.1/en/hooks.html)
+- [Coverage Information response profile](https://hl7.org/fhir/us/davinci-crd/2.2.1/en/StructureDefinition-CRDHooksResponse-coverageInformation.html)
+
+
 ### Submit an approved billing claim
 
 Use `createPayerClaimSubmissionClient` with an enrolled billing payer that
