@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Export an unsigned FHIR R4 or R5 invoice collection only after recovering the exact signed PDF under the same portal session and rechecking the selected invoice. Link the version-pinned original and attribute the projection to the exporting portal.
+  Local HTTPS validation composed the packed SOS and Antifraud SDKs, the FHIR Data Utils builder, Gateway `60ac9a9` and the Firestore emulator. The holder and admitted professional exported both versions and downloaded the same PDF. The corresponding export and attachment were denied after disclosure or token revocation.
+
 ## 0.11.2 - 2026-12-29
 
 - Dispatch the authenticated sandbox licence invoice, UBL representation and Checkout receipt to an enrolled buyer through the existing signed invoice delivery service.
