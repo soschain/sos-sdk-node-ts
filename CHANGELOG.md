@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind emergency coverage-requirements discovery to the current human Task assignee and the authorized EHR order. Reuse the PAS payer-authority checks and keep Task transitions independent.
+
 - Query the enrolled Da Vinci CRD order-sign service and correlate coverage requirements to the exact R4 draft, Encounter and primary coverage.
 
 - Project registered encrypted calendar deliveries into clinical batches using exact original content identifiers and current, rechecked delivery grants.
