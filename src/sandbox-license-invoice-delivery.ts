@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts/identity-assurance'
 import {findBundleResources, type FhirBundle} from 'fhir-data-utils-ts'
-import type {WorkforceClient} from './workforce-client.js'
+import {readConfirmedSandboxLicenseOrder,type WorkforceClient} from './workforce-client.js'
 
 type ConfirmPurchase = WorkforceClient['confirmSandboxLicenseOrder']
 type InvoiceIdentity = Pick<Awaited<ReturnType<ConfirmPurchase>>['issuedInvoice'],
@@ -17,8 +17,7 @@ type DeliveryInput = Readonly<{
  readOriginals():Promise<Originals>
 }>
 type RegisteredDelivery = Readonly<{proof:Readonly<{status:'registered'}>}>
-type Dependencies<Result extends RegisteredDelivery> = Readonly<{
- client:Pick<WorkforceClient,'confirmSandboxLicenseOrder'>
+type DeliveryDependencies<Result extends RegisteredDelivery> = Readonly<{
  readIssuedInvoiceCollection(binding:CollectionBinding,collection:FhirBundle):
   Readonly<{pdf:Uint8Array;ubl:Uint8Array;appendedDocument?:Uint8Array}>
  resolveDelivery(invoice:InvoiceIdentity):Promise<(Pick<InvoiceIdentity,'issuerReference'|'recipientReference'> & {
@@ -64,10 +63,25 @@ function assertSandboxReceipt(bytes:Uint8Array,collection:FhirBundle,identity:In
 /** Deliver exact originals from an authenticated checkout to the currently enrolled buyer. */
 export async function dispatchSandboxLicenseInvoice<Result extends RegisteredDelivery>(
  input:Parameters<ConfirmPurchase>[0],
- {client,readIssuedInvoiceCollection,resolveDelivery}:Dependencies<Result>,
+ {client,...delivery}:DeliveryDependencies<Result>&Readonly<{client:Pick<WorkforceClient,'confirmSandboxLicenseOrder'>}>,
  pollOptions?:Parameters<ConfirmPurchase>[1],
 ){
- const {offerId,receipt,issuedInvoice}=await client.confirmSandboxLicenseOrder(input,pollOptions)
+ return deliverCheckoutInvoice(await client.confirmSandboxLicenseOrder(input,pollOptions),delivery)
+}
+
+/** Deliver the invoice from a portal's existing authenticated confirmation. */
+export async function dispatchConfirmedSandboxLicenseInvoice<Result extends RegisteredDelivery>(
+ order:Parameters<typeof readConfirmedSandboxLicenseOrder>[0],
+ expected:Parameters<typeof readConfirmedSandboxLicenseOrder>[1],
+ delivery:DeliveryDependencies<Result>,
+){
+ return deliverCheckoutInvoice(readConfirmedSandboxLicenseOrder(order,expected),delivery)
+}
+
+async function deliverCheckoutInvoice<Result extends RegisteredDelivery>(
+ {offerId,receipt,issuedInvoice}:Awaited<ReturnType<ConfirmPurchase>>,
+ {readIssuedInvoiceCollection,resolveDelivery}:DeliveryDependencies<Result>,
+){
  const {invoiceIdentifier,issuerReference,recipientReference,collection}=issuedInvoice
  const identity=Object.freeze({invoiceIdentifier,issuerReference,recipientReference})
  const {pdf,ubl,appendedDocument}=readIssuedInvoiceCollection({

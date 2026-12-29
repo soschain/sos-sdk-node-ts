@@ -124,3 +124,24 @@ test('preserves a no-payment-required receipt for the exact zero-EUR invoice',as
  })
  assert.equal((await sdk.dispatchSandboxLicenseInvoice(request,f.options)).delivery.proof.status,'registered')
 })
+
+test('dispatches the authoritative order already confirmed by the portal without resubmitting checkout',async()=>{
+ const claims={
+  'org.schema.Order.acceptedOffer.identifier':request.offerId,
+  'org.schema.Order.partOfInvoice':invoiceIdentifier,
+  'org.schema.Order.paymentMethod':'Stripe',
+  'org.schema.Organization.alternateName':'buyer',
+ }
+ const confirmed={offerId:request.offerId,receipt:{claims},result:{poll:{body:{data:[{
+  type:'Organization-order-response-v1.0',response:{status:'201'},resource:{...collection,meta:{claims}},
+ }]}}}}
+ const f=fixture()
+ const binding={offerId:request.offerId,issuerReference,tenantId:'buyer'}
+ const result=await sdk.dispatchConfirmedSandboxLicenseInvoice(confirmed,binding,f.options)
+ assert.equal(result.delivery.proof.status,'registered')
+ assert.deepEqual(f.observed,['read','resolve','send'])
+ for(const wrong of [{...binding,tenantId:'other'},{...binding,offerId:'foreign'}]){
+  await assert.rejects(sdk.dispatchConfirmedSandboxLicenseInvoice(confirmed,wrong,f.options),/workforce_sandbox_license_invoice_invalid/u)
+ }
+ assert.deepEqual(f.observed,['read','resolve','send'])
+})

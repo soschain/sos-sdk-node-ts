@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dispatch the signed licence invoice from the portal's already authenticated sandbox Order without sending a second payment confirmation during the same request.
+  The local Gateway test filed the original PDF, UBL and payment receipt from the same confirmed Order, registered the organization's proof and recovered the same three originals on retry.
+
 - Validate the original sandbox Checkout receipt against the exact issued invoice, including its reference, issue time, currency, amount and payment status, before any signing or delivery.
   A local integration run generated originals with the SOS Gateway invoice builder, rejected a modified receipt before filing, and registered an ML-DSA-65 organization proof for the buyer's exact originals. An identical delivery retry preserved the three objects, and another organization could not read them.
 
