@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project registered encrypted calendar deliveries into clinical batches using exact original content identifiers and current, rechecked delivery grants.
+
 ## 0.11.2 - 2026-12-29
 
 - Allow the configured professional invoice authority to select a registered delegated transport. Require the installed Antifraud SDK to support delegated Communications and recheck the exact grant before the BFF uses it.
