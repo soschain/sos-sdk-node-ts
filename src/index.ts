@@ -76,3 +76,4 @@ export * from './payer-claim-submission.js'
 export * from './payer-pas-inquiry.js'
 
 export * from './authorized-calendar-delivery.js'
+export * from './payer-coverage-requirements.js'
