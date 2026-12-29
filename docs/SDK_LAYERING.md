@@ -101,7 +101,10 @@ exchange. Each integration has its own profile and endpoint requirements.
 The billing authority combines the enrolled payer's versioned
 `ClaimResponse` read with `readPayerInvoiceSettlement`. It selects the
 signed invoice, maps the commercial insurer to the FHIR payer and confirms
-current access to the invoice and decision. The FHIR responsibility
+current access to the invoice and decision. Configure the payer client's
+`payerOrganizationReference` from that mapping. Resolve the decision's
+`invoiceBinding` from the billing authority for the exact tenant,
+recipient, clinic, invoice reference, signed manifest and PDF. The FHIR responsibility
 projection supplies exact minor-unit amounts. The SDK returns the
 commercial references and amounts only when both reported amounts
 reconcile against the invoice total in the selected currency. The payment

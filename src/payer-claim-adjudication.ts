@@ -31,7 +31,11 @@ type PayerResponsibilities = Readonly<{
   patientResponsibilityMinor: number
   insurerResponsibilityMinor: number
 }>
-type InvoiceDecision = AdjudicationRead & Readonly<{adjudicationReference: string; versionId: string}>
+type InvoiceDecision = AdjudicationRead & Readonly<{
+  adjudicationReference: string
+  versionId: string
+  invoiceBinding: Pick<InvoiceSettlementOriginal, 'owner' | 'invoiceReference' | 'invoiceVersion' | 'pdfArtifactId' | 'clinicReference'>
+}>
 
 const referenceShape = /^[^\s\p{Cc}]{1,256}$/u
 
@@ -42,14 +46,19 @@ const referenceShape = /^[^\s\p{Cc}]{1,256}$/u
 export function createPayerClaimAdjudicationClient<Projection extends object>(options: Readonly<{
   baseUrl: string
   insurerReference: string
+  payerOrganizationReference?: string
   allowLoopbackHttp?: true
   projectAdjudication(expected: ClaimCorrelation, response: FhirResource): Projection
 }>) {
   const base = requirePayerFhirEndpoint(options.baseUrl, options.allowLoopbackHttp)
-  const {insurerReference, projectAdjudication} = options
-  if (!isPayerReference(insurerReference)) throw new TypeError('An enrolled payer reference is required.')
+  const {insurerReference, payerOrganizationReference, projectAdjudication} = options
+  if (!isPayerReference(insurerReference)
+    || (payerOrganizationReference !== undefined && !isPayerReference(payerOrganizationReference))) {
+    throw new TypeError('An enrolled payer reference is required.')
+  }
 
   return {
+    payerOrganizationReference,
     async read({responseId, versionId, expected, bearerToken, isCurrent}: AdjudicationRead): Promise<AdjudicationResult<Projection>> {
       const correlation = Object.freeze({...expected})
       if (correlation.insurer !== insurerReference) throw new TypeError('The claim does not match the enrolled payer.')
@@ -99,7 +108,7 @@ export async function readPayerInvoiceSettlement(
   const {owner, invoiceReference, invoiceVersion, pdfArtifactId, clinicReference, insurerReference,
     currency, invoiceTotalMinor, mode} = invoice
   const {tenantId, organizationReference} = owner
-  const {adjudicationReference, responseId, versionId, expected, bearerToken, isCurrent} = decision
+  const {adjudicationReference, responseId, versionId, expected, bearerToken, isCurrent, invoiceBinding} = decision
   assertSha3_384EvidenceContentId(invoiceVersion)
   assertSha3_384EvidenceContentId(pdfArtifactId)
   if (!isFhirResourceId(versionId)) throw new TypeError('An exact payer decision version is required.')
@@ -110,6 +119,11 @@ export async function readPayerInvoiceSettlement(
     || (mode !== 'direct-payment' && mode !== 'owner-reimbursement')) {
     throw new TypeError('An authorized invoice settlement source is required.')
   }
+
+  if (payer.payerOrganizationReference !== insurerReference || invoiceBinding?.invoiceReference !== invoiceReference
+    || invoiceBinding.invoiceVersion !== invoiceVersion || invoiceBinding.pdfArtifactId !== pdfArtifactId
+    || invoiceBinding.clinicReference !== clinicReference || invoiceBinding.owner?.tenantId !== tenantId
+    || invoiceBinding.owner?.organizationReference !== organizationReference) return undefined
 
   const answer = await payer.read({responseId, versionId, expected, bearerToken, isCurrent})
   if (answer.status !== 'adjudicated' || answer.responseId !== responseId || answer.versionId !== versionId) return undefined
