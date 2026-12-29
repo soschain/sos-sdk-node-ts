@@ -12,7 +12,10 @@ type PdfAccess = Readonly<{invoiceReference: string; manifestVersion: string; ga
 type InvoiceDocument = Readonly<{
   issuerReference: string
   pdf: PdfAccess
-  projection?: Omit<AuthorizedInvoiceProjection, 'invoiceReference' | 'manifestVersion' | 'pdfArtifactId'>
+  projection?: Omit<AuthorizedInvoiceProjection, 'invoiceReference' | 'manifestVersion' | 'pdfArtifactId'> & Readonly<{
+    /** The trusted authority links this clinical organization to the verified commercial issuer. */
+    fhirIssuerReference?: string
+  }>
 }>
 
 type Configuration = Pick<Parameters<typeof createAuthorizedFhirInvoiceExport>[0],
@@ -50,11 +53,11 @@ export function createAuthorizedPortalInvoiceDocuments(config: Configuration) {
       portalOrigin, pdfPath, exporterReference, buildCollection, readVerifiedPdf: pdf,
       async resolveInvoice(cookie, reference, version) {
         const selected = await resolve(cookie, reference, version)
-        if (!selected?.projection || selected.projection.invoice.claims[InvoiceClaim.Issuer] !== selected.issuerReference) {
-          return undefined
-        }
+        if (!selected?.projection) return undefined
+        const {fhirIssuerReference = selected.issuerReference, ...projection} = selected.projection
+        if (projection.invoice.claims[InvoiceClaim.Issuer] !== fhirIssuerReference) return undefined
         const access = selected.pdf
-        return {...selected.projection, invoiceReference: reference, manifestVersion: version,
+        return {...projection, invoiceReference: reference, manifestVersion: version,
           pdfArtifactId: access.kind === 'indexed' ? access.artifactId : access.grant.artifactId}
       },
     })}

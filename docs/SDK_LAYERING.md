@@ -151,6 +151,13 @@ registration to the shared Antifraud signed invoice delivery service.
 The registered invoice version must be available before the portal
 offers the verified original or its derived FHIR export.
 
+When the clinic's commercial issuer reference differs from its clinical
+Organization reference, the portal's trusted `resolveDocument` authority
+returns `projection.fhirIssuerReference` from its reviewed mapping. The
+export checks the clinical Invoice issuer against that reference. PDF access
+continues to bind to the commercial issuer and signed version. The request
+pins the complete selection, including the mapping, until readback finishes.
+
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
 [HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
 [HL7 Benefit Type Codes](https://terminology.hl7.org/7.4.0/en/CodeSystem-benefit-type.html)
