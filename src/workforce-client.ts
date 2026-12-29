@@ -687,6 +687,44 @@ export class WorkforceClient{
   if(value[Order.AcceptedOfferIdentifier]!==offerId&&value[contextualKey]!==offerId)throw new Error('workforce_license_order_receipt_invalid')
   return {offerId,receipt:{type:GatewayResponseEntryTypes.OrganizationOrder,claims:Object.freeze(structuredClone(value))},result}
  }
+ /** Recover the host-issued FHIR collection for a server-side sandbox invoice delivery. */
+ async confirmSandboxLicenseOrder(
+  input:Readonly<{offerId:string;checkoutSessionId:string}>,
+  pollOptions?:PollOptions,
+ ){
+  const {offerId,checkoutSessionId}=input
+  if(typeof checkoutSessionId!=='string'||!/^cs_test_[A-Za-z0-9_]{1,200}$/u.test(checkoutSessionId)){
+   throw new TypeError('workforce_sandbox_checkout_session_invalid')
+  }
+  const {ctx}=this.controller()
+  const issuerReference=this.registry().configuration.hostDid
+  const recipientReference=`urn:tenant:${ctx.tenantId}`
+  const confirmed=await this.confirmLicenseOrder({offerId,additionalClaims:{
+   [Order.PaymentMethod.slice('org.schema.'.length)]:'Stripe',
+   [Order.PartOfInvoice.slice('org.schema.'.length)]:checkoutSessionId,
+  }},pollOptions)
+  const value=confirmed.receipt.claims
+  const invoiceIdentifier=text(value[Order.PartOfInvoice])
+  const entry=gatewayResponseEntries(confirmed.result.poll.body)
+   .find(row=>row.type===GatewayResponseEntryTypes.OrganizationOrder)
+  const payload=record(entry?.resource)
+  if(!/^[A-Za-z0-9.-]{1,64}$/u.test(invoiceIdentifier)||value[Order.PaymentMethod]!=='Stripe'
+   ||value[Organization.AlternateName]!==ctx.tenantId||String(record(entry?.response)?.status)!=='201'
+   ||payload?.resourceType!=='Bundle'||payload.type!=='collection'||!Array.isArray(payload.entry)){
+   throw new Error('workforce_sandbox_license_invoice_invalid')
+  }
+  const invoices=payload.entry.map(row=>record(record(row)?.resource)).filter(row=>row?.resourceType==='Invoice')
+  const invoice=invoices[0]
+  if(invoices.length!==1||invoice?.status!=='issued'||record(invoice.issuer)?.reference!==issuerReference
+   ||record(invoice.recipient)?.reference!==recipientReference||record(invoice.subject)?.reference!==recipientReference
+   ||!Array.isArray(invoice.identifier)||!invoice.identifier.some(identifier=>record(identifier)?.value===invoiceIdentifier)){
+   throw new Error('workforce_sandbox_license_invoice_invalid')
+  }
+  const {meta,...collection}=payload
+  return {offerId:confirmed.offerId,receipt:confirmed.receipt,issuedInvoice:{
+   invoiceIdentifier,issuerReference,recipientReference,collection:structuredClone(collection),
+  }}
+ }
  /** Host registry target is explicit and separate from the immutable tenant provider. */
  async organizationLifecycle(input:Readonly<{action:'status'|'disable'|'enable'|'purge'}>,pollOptions?:PollOptions){
   const identity=this.controller(),host=this.registry()
