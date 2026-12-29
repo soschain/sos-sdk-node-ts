@@ -1,4 +1,5 @@
 import type {FhirResource} from 'fhir-data-utils-ts'
+import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts/identity-assurance'
 import {isFhirBearerToken, isFhirResourceId} from './fhir-http-response.js'
 import {fetchPayerFhirJson, requirePayerFhirEndpoint} from './payer-fhir-http.js'
 
@@ -13,6 +14,24 @@ type AdjudicationRead = Readonly<{
 type AdjudicationResult<Projection> =
   | Readonly<{status: 'adjudicated'; responseId: string; versionId?: string; adjudication: Projection}>
   | Readonly<{status: 'unavailable'}>
+
+type InvoiceSettlementOriginal = Readonly<{
+  owner: Readonly<{tenantId: string; organizationReference: string}>
+  invoiceReference: string
+  invoiceVersion: string
+  pdfArtifactId: string
+  clinicReference: string
+  insurerReference: string
+  currency: string
+  invoiceTotalMinor: number
+  mode: 'direct-payment' | 'owner-reimbursement'
+}>
+type PayerResponsibilities = Readonly<{
+  currency: string
+  patientResponsibilityMinor: number
+  insurerResponsibilityMinor: number
+}>
+type InvoiceDecision = AdjudicationRead & Readonly<{adjudicationReference: string; versionId: string}>
 
 const referenceShape = /^[^\s\p{Cc}]{1,256}$/u
 
@@ -64,6 +83,46 @@ export function createPayerClaimAdjudicationClient<Projection extends object>(op
         return {status: 'unavailable'}
       }
     },
+  }
+}
+
+/**
+ * Resolve the allocation for a signed invoice already selected by the billing authority.
+ * The authority maps the FHIR claim and insurer to the invoice and supplies an opaque
+ * adjudication reference for that exact payer decision version.
+ */
+export async function readPayerInvoiceSettlement(
+  payer: ReturnType<typeof createPayerClaimAdjudicationClient<PayerResponsibilities>>,
+  invoice: InvoiceSettlementOriginal,
+  decision: InvoiceDecision,
+) {
+  const {owner, invoiceReference, invoiceVersion, pdfArtifactId, clinicReference, insurerReference,
+    currency, invoiceTotalMinor, mode} = invoice
+  const {tenantId, organizationReference} = owner
+  const {adjudicationReference, responseId, versionId, expected, bearerToken, isCurrent} = decision
+  assertSha3_384EvidenceContentId(invoiceVersion)
+  assertSha3_384EvidenceContentId(pdfArtifactId)
+  if (!isFhirResourceId(versionId)) throw new TypeError('An exact payer decision version is required.')
+  if (![tenantId, organizationReference, invoiceReference, clinicReference, insurerReference,
+    adjudicationReference].every(isPayerReference)
+    || new Set([organizationReference, clinicReference, insurerReference]).size !== 3
+    || !/^[A-Z]{3}$/u.test(currency) || !Number.isSafeInteger(invoiceTotalMinor) || invoiceTotalMinor < 0
+    || (mode !== 'direct-payment' && mode !== 'owner-reimbursement')) {
+    throw new TypeError('An authorized invoice settlement source is required.')
+  }
+
+  const answer = await payer.read({responseId, versionId, expected, bearerToken, isCurrent})
+  if (answer.status !== 'adjudicated' || answer.responseId !== responseId || answer.versionId !== versionId) return undefined
+  const {currency: payerCurrency, patientResponsibilityMinor: ownerResponsibilityMinor,
+    insurerResponsibilityMinor} = answer.adjudication
+  if (payerCurrency !== currency
+    || ![ownerResponsibilityMinor, insurerResponsibilityMinor].every(amount => Number.isSafeInteger(amount) && amount >= 0)
+    || ownerResponsibilityMinor + insurerResponsibilityMinor !== invoiceTotalMinor) return undefined
+
+  return {
+    owner: {tenantId, organizationReference},
+    invoiceReference, invoiceVersion, pdfArtifactId, clinicReference, insurerReference,
+    currency, invoiceTotalMinor, mode, adjudicationReference, ownerResponsibilityMinor, insurerResponsibilityMinor,
   }
 }
 
