@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dispatch the authenticated sandbox licence invoice, UBL representation and Checkout receipt to an enrolled buyer through the existing signed invoice delivery service.
+
 - Hand off the host-issued sandbox licence invoice collection after authenticated checkout confirmation. Bind the exact accepted Offer, buyer, issuer and invoice before returning the source collection for delivery.
 
 - Allow scoped veterinary emergency eligibility queries for the exact insured animal. Recheck current responsible-person authorization before and after querying the enrolled payer.
