@@ -28,6 +28,27 @@ begins only after exact registry packages are installed and verified.
 
 Product-neutral Node adapters for trusted SOSCHAIN runtimes.
 
+### Exporting a verified invoice as FHIR
+
+CH Personal and CH Professional can use `createAuthorizedFhirInvoiceExport`
+as a same-origin GET handler. Send the opaque invoice reference as `invoice`,
+the signed manifest content identifier as `version` and the desired FHIR
+release as `fhirVersion` (`4.0` for R4 or `5.0` for R5).
+
+Supply a server-owned `resolveInvoice` that checks the current session,
+subject and permission to export the invoice as FHIR. It retrieves the
+canonical claims for that exact signed version. Compose `readVerifiedPdf`
+with the Antifraud SDK's `createVerifiedInvoicePdfRoute` and its signed-in
+holder or delegated professional resolver. Supply `buildDocumentBackedInvoiceCollection` from
+FHIR Data Utils as `buildCollection`. The export checks the recovered PDF
+against the bound content identifier and rechecks the selected invoice.
+
+The unsigned FHIR collection links to an authorized PDF URL pinned to the
+signed version. It identifies the exporting portal in Provenance and
+keeps the clinic's signature on the original evidence. The portal uses
+`application/fhir+json` with the release's `fhirVersion` parameter.
+[FHIR R4 HTTP](https://hl7.org/fhir/R4/http.html) · [FHIR R5 HTTP](https://hl7.org/fhir/R5/http.html)
+
 ### Linked-device heart rate
 
 Use this Node adapter after the server resolves the registered FHIR R4
