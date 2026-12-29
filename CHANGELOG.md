@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read the latest exact Encounter from the enrolled clinical EHR for billing. Deny redirects, foreign resources and reads whose authority was withdrawn.
+
 - Require one successful signed Gateway operation receipt before reporting that the assigned responder updated an emergency Task.
 
 - Accept the trusted billing authority's clinical organization mapping when projecting a verified invoice into FHIR. Keep the PDF bound to the commercial issuer.
