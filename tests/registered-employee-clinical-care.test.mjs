@@ -1,4 +1,4 @@
-// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. Human CRD uses the authenticated Task and current draft-order authority. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {once} from 'node:events'
@@ -533,6 +533,96 @@ test('binds a manual PAS lookup to the assigned human Task and starts care durin
  const started = await client.transitionEmergencyTriageTask(fixtureState.input, {taskReference: command.taskReference, action: 'start'})
  assert.equal(started.entry.claims[T.Status], 'in-progress')
  assert.equal(fixtureState.state.mutations.length, 1)
+ assert.equal(payerRequests.length, 4)
+})
+
+test('checks coverage requirements for the assigned human Task and permits care during a CRD outage', async t => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const {command} = callbackFixture(s)
+ const client = new (need())(s.options)
+ const task = s.task.meta.claims
+ const payerRequests = []
+ let permission = true
+ let mode = 'answer'
+ const server = createServer(async (request, response) => {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  const body = JSON.parse(Buffer.concat(chunks))
+  payerRequests.push({path: request.url, body})
+  if (mode === 'offline') return response.writeHead(503).end()
+  if (mode === 'revoked') permission = false
+  if (mode === 'reassigned') task[T.Owner] = groupReference
+  const order = body.context.draftOrders.entry[0].resource
+  const resource = {...order, extension: [{
+   url: 'http://hl7.org/fhir/us/davinci-crd/StructureDefinition/ext-coverage-information',
+   extension: [
+    {url: 'coverage', valueReference: {reference: 'Coverage/primary'}},
+    {url: 'covered', valueCode: 'covered'},
+    {url: 'pa-needed', valueCode: 'auth-needed'},
+    {url: 'doc-needed', valueCode: 'clinical'},
+    {url: 'date', valueDate: '2026-01-01'},
+    {url: 'coverage-assertion-id', valueString: 'synthetic-assertion'},
+   ],
+  }]}
+  response.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({
+   cards: [], systemActions: [{type: 'update', resource}],
+  }))
+ })
+ server.listen(0, '127.0.0.1')
+ await once(server, 'listening')
+ t.after(() => {server.closeAllConnections(); server.close()})
+ const payer = api.createPayerCoverageRequirementsClient({
+  endpoint: 'http://127.0.0.1:' + server.address().port + '/cds-services/emergency-order-sign',
+  fhirBase: 'https://ehr.example.test/fhir', insurerReference: 'Organization/payer',
+  coveragePrefetchKey: 'coverage', allowLoopbackHttp: true,
+ })
+ const discovery = {
+  order: {resourceType: 'ServiceRequest', id: 'draft', status: 'draft', intent: 'order',
+   subject: {reference: 'Patient/ehr-member'}, encounter: {reference: 'Encounter/ehr-encounter'}},
+  coverage: {resourceType: 'Coverage', id: 'primary', status: 'active',
+   beneficiary: {reference: 'Patient/ehr-member'}, payor: [{reference: 'Organization/payer'}]},
+  selection: {patientId: 'ehr-member', encounterId: 'ehr-encounter', orderId: 'draft',
+   coverageId: 'primary', userId: 'PractitionerRole/ehr-responder'},
+  bearerToken: 'synthetic-crd-token',
+ }
+ const selected = {subjectReference: task[T.For], serviceRequestReference: task[T.Focus], payer, discovery,
+  async isCurrent() {return permission},
+ }
+ const resolve = async binding => {
+  assert.deepEqual(binding, {taskReference: command.taskReference, subjectReference: task[T.For],
+   serviceRequestReference: task[T.Focus], providerDid: s.profile.providerDid,
+   organizationReference: s.authorization.organizationReference,
+   responderReference: s.authorization.memberPractitionerRoleReference, sector: DataspaceSectors.HealthCare})
+  return selected
+ }
+ const query = (resolver = resolve, input = {taskReference: command.taskReference}) =>
+  client.queryEmergencyCoverageRequirements(s.input, input, resolver)
+ task[T.Owner] = groupReference
+ await assert.rejects(async () => query(() => assert.fail('Unassigned Task cannot resolve a draft order')), /coverage_requirements_task_owner_required/)
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ await assert.rejects(() => query(resolve, {taskReference: command.taskReference, encounterId: 'other'}), /binding_denied/)
+ await assert.rejects(() => query(async () => ({...selected, serviceRequestReference: 'ServiceRequest/other'})),
+  /coverage_requirements_encounter_mismatch/)
+ assert.deepEqual(await query(async () => undefined), {status: 'unavailable'})
+ assert.equal(payerRequests.length, 0)
+ assert.deepEqual(await query(), {status: 'matched', coverage: 'covered', priorAuthorization: 'auth-needed',
+  documentation: 'clinical', assertedOn: '2026-01-01', assertionId: 'synthetic-assertion'})
+ assert.equal(payerRequests[0].path, '/cds-services/emergency-order-sign')
+ assert.deepEqual(payerRequests[0].body.context.draftOrders.entry[0].resource, discovery.order)
+ mode = 'revoked'
+ await assert.rejects(() => query(), /coverage_requirements_revoked/)
+ await assert.rejects(() => query(), /coverage_requirements_revoked/)
+ assert.equal(payerRequests.length, 2)
+ mode = 'reassigned'
+ permission = true
+ await assert.rejects(() => query(), /coverage_requirements_task_changed/)
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ mode = 'offline'
+ assert.deepEqual(await query(), {status: 'unavailable'})
+ assert.deepEqual(s.state.mutations, [])
+ const started = await client.transitionEmergencyTriageTask(s.input, {taskReference: command.taskReference, action: 'start'})
+ assert.equal(started.entry.claims[T.Status], 'in-progress')
+ assert.equal(s.state.mutations.length, 1)
  assert.equal(payerRequests.length, 4)
 })
 
