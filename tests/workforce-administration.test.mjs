@@ -1,4 +1,4 @@
-// Flow contract: a registered controller's signed/encrypted administration uses fixed tenant/host bindings, validates typed phone/email inventory and exact installation selectors, preserves explicit Offer/Order payment evidence, and reads authoritative organization counters. A synthetic crypto peer proves transport/wire validation only; actual GW authorization, persistence and online lifecycle have separate gates.
+// Flow contract: a registered controller's signed/encrypted administration uses fixed tenant/host bindings, validates typed phone/email inventory and exact installation selectors, preserves explicit Offer/Order payment evidence and the bound sandbox invoice collection, and reads authoritative organization counters. A synthetic crypto peer proves transport/wire validation only; actual GW authorization, persistence and online lifecycle have separate gates.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
@@ -369,6 +369,43 @@ test('keeps Offer then explicit paid Order on the existing host route and never 
  const submit=f.messages.filter(row=>!row.path.endsWith('-response'))
  assert.match(submit[0].path,/\/Offer\/_create$/u);assert.match(submit[1].path,/^\/host\/.*\/Order\/_batch$/u)
  assert.ok(submit.every(row=>!row.path.includes('/_add')))
+})
+test('hands off only the successful sandbox invoice collection for the exact buyer and issuer',async()=>{
+ const offerId='synthetic-offer',invoiceIdentifier='synthetic-licence-invoice'
+ const recipientReference='urn:tenant:'+ctx.tenantId
+ const invoice={resourceType:'Invoice',status:'issued',identifier:[{value:invoiceIdentifier}],
+  issuer:{reference:hostDid},recipient:{reference:recipientReference},subject:{reference:recipientReference}}
+ const documents=['pdf','xml','json'].map(kind=>({resource:{resourceType:'DocumentReference',
+  content:[{attachment:{data:Buffer.from('exact fixture '+kind).toString('base64')}}]}}))
+ const collection={resourceType:'Bundle',type:'collection',entry:[{resource:invoice},...documents]}
+ const order=(overrides={})=>({type:'Organization-order-response-v1.0',response:{status:'201'},resource:{
+  ...collection,meta:{claims:{[Order.AcceptedOfferIdentifier]:offerId,[Order.PartOfInvoice]:invoiceIdentifier,
+   [Order.PaymentMethod]:'Stripe',[Organization.AlternateName]:ctx.tenantId}},
+ },...overrides})
+ let reply=order()
+ const f=await fixture(async()=>({iss:hostDid,body:{data:[reply]}}))
+ const operation={offerId,checkoutSessionId:'cs_test_checkout_fixture'}
+ await assert.rejects(f.client.confirmSandboxLicenseOrder({...operation,checkoutSessionId:'cs_live_other'}),/sandbox_checkout_session_invalid/u)
+ assert.equal(f.messages.length,0)
+ const first=await f.client.confirmSandboxLicenseOrder(operation,{intervalMs:0})
+ assert.equal(first.offerId,offerId)
+ assert.deepEqual(first.issuedInvoice,{invoiceIdentifier,issuerReference:hostDid,recipientReference,collection})
+ assert.equal(f.messages[0].message.body.data[0].resource.meta.claims['Order.partOfInvoice'],operation.checkoutSessionId)
+ const retry=await f.client.confirmSandboxLicenseOrder(operation,{intervalMs:0})
+ assert.deepEqual(retry.issuedInvoice,first.issuedInvoice)
+ reply=order({response:{status:'409'}})
+ await assert.rejects(f.client.confirmSandboxLicenseOrder(operation,{intervalMs:0}),/workforce_gateway_failed:409/u)
+ for(const replacement of [
+  order({resource:{...reply.resource,entry:[{resource:{...invoice,recipient:{reference:'urn:tenant:foreign'}}}]}}),
+  order({resource:{...reply.resource,entry:[{resource:{...invoice,issuer:{reference:'did:web:other.example'}}}]}}),
+  order({resource:{...reply.resource,entry:[{resource:invoice},{resource:invoice}]}}),
+  order({resource:{...reply.resource,type:'document'}}),
+  order({resource:{...reply.resource,meta:{claims:{...reply.resource.meta.claims,[Organization.AlternateName]:'foreign'}}}}),
+  order({resource:{...reply.resource,meta:{claims:{...reply.resource.meta.claims,[Order.PartOfInvoice]:'synthetic-other-invoice'}}}}),
+ ]){
+  reply=replacement
+  await assert.rejects(f.client.confirmSandboxLicenseOrder(operation,{intervalMs:0}),/workforce_sandbox_license_invoice_invalid/u)
+ }
 })
 test('confirms a registered workforce Order on a World host while keeping the tenant jurisdiction', async () => {
  const world = '001'

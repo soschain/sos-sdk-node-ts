@@ -42,6 +42,15 @@ never confirms payment. `confirmLicenseOrder` is a separate host-registry call
 with an exact accepted Offer and caller-supplied verified payment evidence. It
 does not invent a zero price, bypass paid-provider proof or invoke `_add`.
 
+For a Professional licence paid through Stripe Sandbox,
+`confirmSandboxLicenseOrder` uses that same registered host route and returns
+the issued FHIR collection and its issuer, recipient and invoice binding.
+Use the server-side collection with the authorized original reader and
+Antifraud delivery service. The browser receives the checkout confirmation.
+A failed host response or a collection for a different offer, tenant,
+issuer or invoice cannot enter the delivery flow. Retry the same approved
+Offer and Checkout Session when delivery has to resume.
+
 Host registry routing is explicit constructor configuration:
 `hostRegistry: {hostDid, jurisdiction, hostNetwork, responseIssuer,
 secureTransportAdapter}`. Its independently configured gateway keys and response
