@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Compose portal PDF and FHIR invoice reads under one request-scoped selection of the exact version, authorized disclosure or index, and signed original. Preserve PDF access when projection data is unavailable.
+  The two local portal entrypoints recovered the same clinic-signed PDF and unsigned R4 and R5 views through the Antifraud Gateway and Firestore emulator. Revoking either portal session removed both of its reads while the other session continued to work.
+
 - Deliver the issued clinic PDF and UBL to the approved recipient index from an authenticated collection bound to the exact clinical subject. Return successful delivery only after clinic proof registration.
   A local trial used the FHIR and SOS packages with the Antifraud Gateway, Firestore emulator and an enrolled synthetic clinic signing key. It recovered both originals, preserved one proof on retry, rejected a different patient with the same billing recipient, denied a separate tenant, and derived unsigned FHIR R4 and R5 from the verified PDF.
 
