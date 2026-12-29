@@ -32,6 +32,16 @@ seat/contact links and ambiguous contained Occupations fail closed. The optional
 FHIR PractitionerRole. Both primary rows and the existing nested search envelope
 are supported. The returned evidence remains server-side protocol evidence.
 
+For a professional licence bought through sandbox Checkout,
+`dispatchSandboxLicenseInvoice` reads the host's original PDF, UBL and
+appended payment receipt. Before requesting any signing or sending originals,
+it verifies that the receipt belongs to the issued invoice and matches the
+verified timestamp, currency and total in minor units. A paid invoice and a
+zero-EUR invoice have different receipt statuses. Only the expected receipt
+fields enter the document index. The original receipt bytes are preserved.
+The approved delivery service must still match the issuer and recipient,
+and delivery succeeds after registering the organization's proof.
+
 `changeEmployee` preserves current DELETE/POST batch and explicit purge paths.
 `revokeDevice` targets one exact licence and client. Neither expands a wildcard
 or silently releases another seat. Terminal acknowledgements must identify the

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Validate the original sandbox Checkout receipt against the exact issued invoice, including its reference, issue time, currency, amount and payment status, before any signing or delivery.
+  A local integration run generated originals with the SOS Gateway invoice builder, rejected a modified receipt before filing, and registered an ML-DSA-65 organization proof for the buyer's exact originals. An identical delivery retry preserved the three objects, and another organization could not read them.
+
 - Export an unsigned FHIR R4 or R5 invoice collection only after recovering the exact signed PDF under the same portal session and rechecking the selected invoice. Link the version-pinned original and attribute the projection to the exporting portal.
   Local HTTPS validation composed the packed SOS and Antifraud SDKs, the FHIR Data Utils builder, Gateway `60ac9a9` and the Firestore emulator. The holder and admitted professional exported both versions and downloaded the same PDF. The corresponding export and attachment were denied after disclosure or token revocation.
 
