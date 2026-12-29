@@ -3,6 +3,7 @@ import {DeviceEnrollmentClient,DeviceEnrollmentSubmitError} from './device-enrol
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb,buildStableActorIdentifier,normalizeActorContact,normalizeUuid,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {SchemaOrgPersonClaim as Person,SchemaOrgIndividualProductClaim as Product,SchemaOrgOfferClaim as Offer,SchemaOrgOrganizationClaim as Organization,SchemaOrgOrderClaim as Order} from 'antifraud-data-utils-ts/schema-org-claims'
+import {LicenseCategories} from 'sos-data-utils-ts/license-commercial-contract'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import {readIsco08Code,findIsco08Occupation} from 'antifraud-data-utils-ts'
 import {GatewayRequestEntryTypes,GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
@@ -609,11 +610,11 @@ export class WorkforceClient{
   const result = await this.getEmployeeDirectory(pollOptions)
   return projectResearchAssignmentRoster(result.poll.body)
  }
- /** Reads seats and their device bindings without querying employees. */
+ /** Reads professional seats and their device bindings without querying employees. */
  async getLicenseDirectory(pollOptions?:PollOptions){
   const identity=this.controller()
   return this.transport.exchange(this.prefix+'/entity/org.schema/License/_search',this.administrationMessage({resourceType:'Bundle',type:'batch',entry:[{
-   type:'License-search-request-v1.0',request:{method:'POST'},meta:{},resource:{meta:{claims:{'@context':'org.schema','@type':'IndividualProduct:Search'}}},
+   type:'License-search-request-v1.0',request:{method:'POST'},meta:{},resource:{meta:{claims:{'@context':'org.schema','@type':'IndividualProduct:Search',[Product.Category]:LicenseCategories.Professional}}},
   }]},'workforce-licenses-'+randomUUID()),identity.providerDid,pollOptions)
  }
 

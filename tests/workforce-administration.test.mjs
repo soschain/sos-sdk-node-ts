@@ -7,6 +7,7 @@ import {buildOrganizationEmployeeDidWeb,buildStableActorIdentifier} from 'antifr
 import {SchemaOrgPersonClaim as Person,SchemaOrgOfferClaim as Offer,SchemaOrgOrganizationClaim as Organization,SchemaOrgIndividualProductClaim as Product,SchemaOrgOrderClaim as Order} from 'antifraud-data-utils-ts/schema-org-claims'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
+import {LicenseCategories} from 'sos-data-utils-ts/license-commercial-contract'
 import {OrganizationLifecycleClaim} from 'sos-data-utils-ts/organization-lifecycle-contract'
 import {buildTestNetworkControllerWorkflowAssignment,OrganizationWorkflowGroupKinds,OrganizationWorkflowCapabilities} from 'sos-data-utils-ts/organization-workflow-access'
 import {ClaimConsent,ConsentStatuses} from 'fhir-data-utils-ts'
@@ -279,13 +280,28 @@ test('searches employees by email and occupation without reading licences or gro
 
 test('reads licences separately from employees using the registered tenant',async()=>{
  need('getLicenseDirectory')
- const f=await fixture(async path=>{
+ const f=await fixture(async(path,message)=>{
   assert.equal(path,`/${ctx.tenantId}/cds-${ctx.jurisdiction}/v1/${ctx.sector}/entity/org.schema/License/_search`)
+  assert.equal(message.body.entry[0].resource.meta.claims[Product.Category],LicenseCategories.Professional)
   return {iss:providerDid,body:{data:[licenseRow()]}}
  })
  await f.client.getLicenseDirectory({intervalMs:0})
  assert.equal(f.messages.length,2)
  assert.equal(f.messages[1].path,f.messages[0].path+'-response')
+})
+
+test('keeps personal seats out of workforce totals even if a legacy Gateway returns a mixed directory',async()=>{
+ const personal=licenseRow()
+ personal.resource.id='synthetic-individual-seat'
+ personal.resource.meta.subjectId=safe.demoOrganizationUuids.healthCare
+ personal.resource.meta.claims[Product.Category]=LicenseCategories.Individual
+ const historical={...licenseRow(),resource:{id:'historical-unclassified-seat',meta:{status:'available'}}}
+ const f=await fixture(async path=>path.includes('/Employee/')
+  ? {iss:tenantIssuer,body:{data:[employeeRow()]}}
+  : {iss:providerDid,body:{data:[personal,licenseRow(),historical]}})
+ const result=await f.client.getAdministration({intervalMs:0})
+ assert.deepEqual(result.licenses,{contracted:2,free:1,used:1,available:1,issued:0,active:1,inactive:0})
+ assert.equal(result.employees[0].license.id,'synthetic-employee-seat')
 })
 
 test('searches tenant groups separately and rejects claims outside the canonical group contract',async()=>{

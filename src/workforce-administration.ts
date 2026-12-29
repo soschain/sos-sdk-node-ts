@@ -1,5 +1,6 @@
 import {buildOrganizationEmployeeDidWeb,buildStableActorIdentifier,normalizeActorContact,normalizeUuid,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
+import {LicenseCategories} from 'sos-data-utils-ts/license-commercial-contract'
 import {readIsco08Code} from 'antifraud-data-utils-ts/isco-08'
 import {normalizePublicAliasList} from 'antifraud-data-utils-ts/public-aliases'
 import {SchemaOrgPersonClaim as Person,SchemaOrgIndividualProductClaim as Product,SchemaOrgOrganizationClaim as Organization} from 'antifraud-data-utils-ts/schema-org-claims'
@@ -114,7 +115,7 @@ function deviceList(meta:Row,owner:ActorContactInput):OrganizationEmployeeLicens
 export function projectWorkforceAdministration(employeeResponse:unknown,licenseResponse:unknown,providerDid:string):{
  employees:OrganizationEmployeeLifecycleRecord[];licenses:LicenseListSummary
 }{
- const licenseResources=resources(licenseResponse)
+ const licenseResources=resources(licenseResponse).filter(resource=>claims(resource)[Product.Category]!==LicenseCategories.Individual)
  const people=resources(employeeResponse).map(resource=>{
   const id=text(resource.id),value=claims(resource),roleCode=role(value)
   let owner:ActorContactInput
@@ -147,7 +148,7 @@ export function projectWorkforceAdministration(employeeResponse:unknown,licenseR
   const subject=optionalText(meta.subjectId)
   if(!subject)continue
   const person=people.find(candidate=>sameId(candidate.id,subject))
-  if(!person){if(value[Product.Category]==='professional')throw invalid();continue}
+  if(!person){if(value[Product.Category]===LicenseCategories.Professional)throw invalid();continue}
   const licenseContact=contact(value)
   if(licenseContact.contactKind!==person.owner.contactKind||licenseContact.contact!==person.owner.contact||!sameRole(role(value),person.roleCode)||linked.has(person.id))throw invalid()
   const maxDevices=meta.maxDevices
