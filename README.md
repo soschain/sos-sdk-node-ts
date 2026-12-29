@@ -548,6 +548,25 @@ consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
 [OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)
 
 
+### Submit an approved billing claim
+
+Use `createPayerClaimSubmissionClient` with an enrolled billing payer that
+supports FHIR R4 conditional `Claim` creation and returns the full Claim for
+both create and exact retry. The trusted billing authority selects the completed
+encounter, approved Claim, immutable billing identifier, patient, provider,
+coverage and payer credential. Every billed item in this profile references
+the same approved encounter. Keep the credential and approval check server-side.
+
+The SDK sends `POST Claim` with an `If-None-Exist` identifier condition. Keep
+the exact approved payload and identifier across retries after a lost response.
+The SDK checks current authority and compares the payer's representation with
+the submitted Claim, allowing the payer to assign the resource identifier and
+version metadata. Persist the returned payer Claim reference in the billing
+system. The receipt means the payer accepted the Claim into its FHIR store.
+Adjudication requires a separate `ClaimResponse` from that payer. Use a
+separately enrolled adapter for payers that require another billing transport.
+[FHIR R4 conditional create](https://hl7.org/fhir/R4/http.html#ccreate) · [FHIR R4 Claim](https://hl7.org/fhir/R4/claim.html)
+
 ### Payer adjudication readback
 
 Use `createPayerClaimAdjudicationClient` after the authenticated billing
