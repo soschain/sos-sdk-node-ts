@@ -6,6 +6,8 @@
 
 - Hand off the host-issued sandbox licence invoice collection after authenticated checkout confirmation. Bind the exact accepted Offer, buyer, issuer and invoice before returning the source collection for delivery.
 
+- Scope registered workforce licence searches and inventory totals to professional seats. Exclude individual seats from mixed legacy responses.
+
 - Allow scoped veterinary emergency eligibility queries for the exact insured animal. Recheck current responsible-person authorization before and after querying the enrolled payer.
 
 - Read final FHIR ClaimResponse adjudication from an enrolled payer under current billing authority, with exact response, claim, patient, payer and optional version correlation. Support an optional independent benefit projection on correlated eligibility answers.
