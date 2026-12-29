@@ -7,7 +7,7 @@ import {FhirVersions, type FhirBundle} from 'fhir-data-utils-ts'
 import {DocumentReferenceClaim, InvoiceClaim} from 'fhir-data-utils-ts/claims'
 
 type IndexedClaims = Readonly<{id: string; claims: Readonly<Record<string, string>>}>
-type AuthorizedInvoiceProjection = Readonly<{
+export type AuthorizedInvoiceProjection = Readonly<{
   invoiceReference: string
   manifestVersion: string
   pdfArtifactId: string
