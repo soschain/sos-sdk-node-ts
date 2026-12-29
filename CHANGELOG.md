@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin SOS Data Utils 0.8.17 for signed organization application references in the registered admission workflow.
+
 - Read the latest exact Encounter from the enrolled clinical EHR for billing. Deny redirects, foreign resources and reads whose authority was withdrawn.
 
 - Require one successful signed Gateway operation receipt before reporting that the assigned responder updated an emergency Task.
