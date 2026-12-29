@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require an enrolled commercial insurer and a billing-authority binding to the exact tenant, recipient, issuer, signed invoice version and PDF before a payer decision can supply settlement amounts.
+
 - Compose portal PDF and FHIR invoice reads under one request-scoped selection of the exact version, authorized disclosure or index, and signed original. Preserve PDF access when projection data is unavailable.
   The two local portal entrypoints recovered the same clinic-signed PDF and unsigned R4 and R5 views through the Antifraud Gateway and Firestore emulator. Revoking either portal session removed both of its reads while the other session continued to work.
 

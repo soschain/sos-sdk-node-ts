@@ -561,6 +561,17 @@ that projection. Lost authority or an unavailable result leaves the
 adjudication unknown. Eligibility, prior authorization, claim
 submission and payment settlement have their own operations.
 
+For settlement, configure the payer's FHIR organization reference as
+`insurerReference` and its enrolled commercial organization reference as
+`payerOrganizationReference`. Supply the `invoiceBinding` selected from
+the billing authority's records alongside the versioned ClaimResponse
+selection. The SDK checks the tenant, recipient, clinic, invoice reference,
+signed manifest version and PDF identifier against that binding before
+contacting the payer. Another invoice with the same total requires its
+own approved binding. A prior authorization response provides no final
+settlement allocation.
+[HL7 FHIR R4 ClaimResponse definitions](https://hl7.org/fhir/R4/claimresponse-definitions.html)
+
 For an enrolled eligibility endpoint, `createPayerCoverageEligibilityClient`
 can also call an optional `projectBenefits` profile after correlating the
 response. A failed balance projection preserves the answered eligibility
@@ -582,3 +593,12 @@ balance and a coinsurance term, then returned final patient and insurer
 amounts in a completed response. The settlement test reconciled both
 direct payment and later insurer reimbursement against those final
 amounts. The exercise used synthetic payments and local Firestore.
+
+The human emergency billing trial served final ClaimResponse versions
+over HTTP and used the exact FHIR minor-unit projection in the Antifraud
+Gateway's settlement authority. It reconciled direct payments, a
+reimbursement, an all-patient allocation and an all-insurer allocation
+against signed synthetic clinic invoices. The payer outage and a prior
+authorization response withheld the settlement. During the outage the
+verified original remained readable. The trial used an emulated Firestore
+index and synthetic payer and payment-provider evidence.
