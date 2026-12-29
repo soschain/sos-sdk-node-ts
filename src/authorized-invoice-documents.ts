@@ -19,7 +19,7 @@ type InvoiceDocument = Readonly<{
 }>
 
 // The deployment-loaded Antifraud SDK owns and validates the transport instance.
-type ResolveInvoiceCommunication = (cookie: string, selection: Extract<PdfAccess, {kind: 'indexed'}>) => Promise<unknown>
+type ResolveInvoiceCommunication = (cookie: string, selection: PdfAccess) => Promise<unknown>
 
 type Configuration = Pick<Parameters<typeof createAuthorizedFhirInvoiceExport>[0],
   'portalOrigin' | 'pdfPath' | 'exporterReference' | 'buildCollection'> & Readonly<{
@@ -54,7 +54,6 @@ export function createAuthorizedPortalInvoiceDocuments(config: Configuration) {
       },
       ...(resolveInvoiceCommunication ? {
         async resolveInvoiceCommunication(cookie: string, selection: PdfAccess) {
-          if (selection.kind !== 'indexed') return undefined
           const current = await resolve(cookie, selection.invoiceReference, selection.manifestVersion)
           if (!current || !isDeepStrictEqual(current.pdf, selection)) return undefined
           return resolveInvoiceCommunication(cookie, selection)
@@ -111,7 +110,7 @@ export function openConfiguredPortalInvoiceDocuments(authorityPath: string, acce
     createVerifiedInvoicePdfRoute(config: Parameters<Configuration['createPdfRoute']>[0] & {
       gatewayEndpoint: string; allowLoopbackTest?: boolean
     }): ReturnType<Configuration['createPdfRoute']>
-    AntifraudGatewayClient?: {prototype?: {prepareIndexedInvoiceVerification?: unknown}}
+    AntifraudGatewayClient?: {prototype?: {prepareIndexedInvoiceVerification?: unknown; prepareDisclosedInvoiceVerification?: unknown}}
   }
   const {buildDocumentBackedInvoiceCollection} = load('fhir-data-utils-ts') as {
     buildDocumentBackedInvoiceCollection: Configuration['buildCollection']
@@ -120,9 +119,10 @@ export function openConfiguredPortalInvoiceDocuments(authorityPath: string, acce
     throw new TypeError('The portal requires the pinned invoice document packages.')
   }
   const {resolveInvoiceCommunication} = authority
-  if (resolveInvoiceCommunication !== undefined && (accessKind !== 'indexed' || typeof resolveInvoiceCommunication !== 'function'
-    || typeof AntifraudGatewayClient?.prototype?.prepareIndexedInvoiceVerification !== 'function')) {
-    throw new TypeError('Encrypted invoice verification requires a matching indexed authority and a compatible Antifraud SDK.')
+  const requiredMethod = accessKind === 'indexed' ? 'prepareIndexedInvoiceVerification' : 'prepareDisclosedInvoiceVerification'
+  if (resolveInvoiceCommunication !== undefined && (typeof resolveInvoiceCommunication !== 'function'
+    || typeof AntifraudGatewayClient?.prototype?.[requiredMethod] !== 'function')) {
+    throw new TypeError('Encrypted invoice verification requires a matching authority and a compatible Antifraud SDK.')
   }
   return createAuthorizedPortalInvoiceDocuments({
     portalOrigin: authority.portalOrigin, pdfPath: '/api/invoices/pdf', exporterReference: authority.exporterReference,

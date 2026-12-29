@@ -130,8 +130,8 @@ test('uses configured encrypted verification only when the installed BFF support
   const directory = await mkdtemp(join(tmpdir(), 'configured-encrypted-invoice-'))
   t.after(() => rm(directory, {recursive: true, force: true}))
   const portalOrigin = 'https://personal.example.invalid'
-  const document = {issuerReference, pdf: holder, projection}
   const open = async (label, supportsEncrypted, kind = 'indexed') => {
+    const document = {issuerReference, pdf: kind === 'indexed' ? holder : clinic, projection}
     const root = join(directory, label)
     const antifraud = join(root, 'node_modules/antifraud-sdk-node-ts')
     const fhir = join(root, 'node_modules/fhir-data-utils-ts')
@@ -141,6 +141,7 @@ test('uses configured encrypted verification only when the installed BFF support
       class AntifraudGatewayClient {}
       exports.AntifraudGatewayClient = AntifraudGatewayClient
       ${supportsEncrypted ? 'AntifraudGatewayClient.prototype.prepareIndexedInvoiceVerification = async () => undefined' : ''}
+      ${supportsEncrypted === 'delegated' ? 'AntifraudGatewayClient.prototype.prepareDisclosedInvoiceVerification = async () => undefined' : ''}
       exports.createVerifiedInvoicePdfRoute = config => async request => {
         const query = new URL(request.url).searchParams
         const cookie = request.headers.get('cookie')
@@ -180,9 +181,14 @@ test('uses configured encrypted verification only when the installed BFF support
   assert.throws(await open('older', false), /encrypted invoice/i)
   assert.throws(await open('disclosed', true, 'disclosed'), /indexed.*authority|encrypted invoice/i)
   const configured = (await open('current', true))()
+  const delegated = (await open('delegated', 'delegated', 'disclosed'))()
   const request = (path, cookie, query = baseQuery) => new Request(portalOrigin + path + '?' + query,
     {headers: {'sec-fetch-site': 'same-origin', cookie}})
   assert.deepEqual(Buffer.from(await (await configured.pdf(request(pdfPath, 'session:current'))).arrayBuffer()), pdf)
+  const professional = await delegated.pdf(request(pdfPath, 'session:current'))
+  assert.equal(professional.status, 200)
+  assert.deepEqual(Buffer.from(await professional.arrayBuffer()), pdf)
+  assert.equal((await delegated.pdf(request(pdfPath, 'session:lost'))).status, 404)
   const fhir = await configured.fhir(request('/api/invoices/fhir', 'session:current', baseQuery + '&fhirVersion=4.0'))
   assert.equal(fhir.status, 200)
   assert.equal((await fhir.json()).signature, undefined)
