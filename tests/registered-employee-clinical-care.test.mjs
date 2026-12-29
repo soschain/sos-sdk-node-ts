@@ -1,6 +1,8 @@
-// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials remain denials. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials remain denials. A separate payer query works only for the current human assignee and an authorized coverage binding. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {once} from 'node:events'
+import {createServer} from 'node:http'
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import * as api from '../dist/index.js'
@@ -10,7 +12,8 @@ import {CryptographyService} from 'antifraud-data-utils-ts/cryptography'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
-import {CommunicationClaim as C,TaskClaim as T} from 'fhir-data-utils-ts/claims'
+import {CommunicationClaim as C,TaskClaim as T, CoverageEligibilityRequestClaim as Q, CoverageEligibilityResponseClaim as A} from 'fhir-data-utils-ts/claims'
+import {coverageEligibilityResponseFlatToFhir} from 'fhir-data-utils-ts'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
 import {buildIndividualDidWeb,buildOrganizationDidWeb} from 'sos-data-utils-ts/hosted-did'
@@ -345,4 +348,93 @@ test('does not close a callback belonging to another thread or another caller', 
    error => error.reason === 'callback_call_not_found' && error.status === 404)
  }
  assert.equal(s.state.mutations.length, 1)
+})
+
+test('queries coverage over HTTP only for a currently assigned human triage task and preserves care on outage', async t => {
+ const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const { command } = callbackFixture(s)
+ const client = new (need())(s.options)
+ const task = s.task.meta.claims
+ const subjectReference = task[T.For]
+ const insurerReference = 'Organization/sandbox-payer'
+ const payerPatient = 'Patient/payer-member'
+ const coverageReference = 'Coverage/synthetic'
+ const service = 'http://snomed.info/sct|80146002'
+ const purpose = 'validation,benefits'
+ const requests = []
+ let mode = 'answered'
+ let coverageActive = true
+ const server = createServer(async (req, res) => {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const body = JSON.parse(Buffer.concat(chunks))
+  requests.push(body)
+  if (mode === 'unavailable') {
+   res.writeHead(503).end()
+   return
+  }
+  if (mode === 'revoked') coverageActive = false
+  if (mode === 'changed-task') task['Task.meta.versionId'] = '8'
+  res.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify(coverageEligibilityResponseFlatToFhir({
+   [A.Status]: 'active', [A.Purpose]: purpose, [A.Patient]: payerPatient, [A.Insurer]: insurerReference,
+   [A.Created]: clock.toISOString(), [A.Request]: 'CoverageEligibilityRequest/' + body.id, [A.Outcome]: 'complete',
+   [A.Coverage]: coverageReference, [A.ProductOrService]: service, [A.Inforce]: 'true',
+  })))
+ })
+ server.listen(0, '127.0.0.1')
+ await once(server, 'listening')
+ t.after(() => { server.closeAllConnections(); server.close() })
+ const payer = api.createPayerCoverageEligibilityClient({
+  endpoint: 'http://127.0.0.1:' + server.address().port + '/eligibility', insurerReference, allowLoopbackHttp: true,
+ })
+ const checkCoverage = {
+  subjectReference, payer, bearerToken: 'synthetic-payer-authorization',
+  claims: {
+   [Q.Status]: 'active', [Q.Purpose]: purpose, [Q.Patient]: payerPatient,
+   [Q.Insurer]: insurerReference, [Q.Created]: clock.toISOString(), [Q.Coverage]: coverageReference, [Q.ProductOrService]: service,
+  },
+  async isCurrent() { return coverageActive },
+ }
+ const query = (resolve) => client.queryEmergencyCoverageEligibility(s.input, {taskReference: command.taskReference}, resolve)
+ const resolve = async binding => {
+  assert.deepEqual(binding, {
+   taskReference: command.taskReference, subjectReference, serviceRequestReference: task[T.Focus],
+   providerDid: s.profile.providerDid, organizationReference: s.authorization.organizationReference,
+   responderReference: s.authorization.memberPractitionerRoleReference,
+  })
+  return checkCoverage
+ }
+ task[T.Owner] = groupReference
+ await assert.rejects(() => query(() => assert.fail('unassigned task cannot resolve coverage')), /coverage_task_owner_required/)
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ await assert.rejects(() => query(async () => ({...checkCoverage, subjectReference: 'Patient/foreign'})), /coverage_subject_mismatch/)
+ assert.equal(requests.length, 0)
+ assert.deepEqual(await query(async () => undefined), {status: 'unavailable'})
+ assert.equal(requests.length, 0)
+ const result = await query(resolve)
+ assert.equal(result.status, 'answered')
+ assert.equal(result.claims[A.Inforce], 'true')
+ assert.equal(requests[0].patient.reference, payerPatient)
+ assert.equal(requests[0].insurance[0].coverage.reference, coverageReference)
+ mode = 'unavailable'
+ assert.deepEqual(await query(resolve), {status: 'unavailable'})
+ assert.deepEqual((await client.listEmergencyTriageTasks(s.input)).map(row => row.entry.claims[T.Status]), ['accepted'])
+ assert.deepEqual(s.state.mutations, [])
+ mode = 'revoked'
+ await assert.rejects(() => query(resolve), /coverage_authorization_revoked/)
+ await assert.rejects(() => query(resolve), /coverage_authorization_revoked/)
+ assert.equal(requests.length, 3)
+ mode = 'changed-task'
+ coverageActive = true
+ await assert.rejects(() => query(resolve), /coverage_task_changed/)
+ assert.equal(requests.length, 4)
+ assert.deepEqual(s.state.mutations, [])
+
+ mode = 'unavailable'
+ assert.deepEqual(await query(resolve), {status: 'unavailable'})
+ const started = await client.transitionEmergencyTriageTask(s.input, {taskReference: command.taskReference, action: 'start'})
+ assert.equal(started.entry.claims[T.Status], 'in-progress')
+ assert.equal(s.state.mutations.length, 1)
+ assert.equal(s.state.mutations[0].body.data[0].request.ifMatch, 'W/"8"')
+ assert.equal(requests.length, 5)
 })

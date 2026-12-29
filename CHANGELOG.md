@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Admit an emergency payer eligibility inquiry through the assigned human triage task and current clinical custody. Recheck the exact task and separate coverage-disclosure authority before sending and after receiving an answer. Keep care transitions independent.
+
 - Query a configured payer for FHIR R4 coverage eligibility and correlate completed responses to the exact request. Preserve confirmed inactive coverage separately from an unavailable answer.
 
 ## 0.11.1 - 2026-12-27
