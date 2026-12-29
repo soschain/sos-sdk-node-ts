@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept the trusted billing authority's clinical organization mapping when projecting a verified invoice into FHIR. Keep the PDF bound to the commercial issuer.
+
 - Add registered workforce client methods for publishing organization locations and departments through the existing directory routes.
 
 - Submit the approved billing Claim for a closed encounter to an enrolled FHIR payer supporting conditional create. Recover the same payer Claim after an uncertain response, withhold mismatched content or withdrawn authority, and read adjudication separately.

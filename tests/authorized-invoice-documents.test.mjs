@@ -1,4 +1,4 @@
-// Flow contract: the holder and disclosed professional can read the same exact, versioned invoice under independent portal sessions. FHIR export pins the complete authorized selection across original readback. A scope change with identical PDF bytes still prevents export.
+// Flow contract: the holder and disclosed professional can read the same exact, versioned invoice under independent portal sessions. FHIR export pins the complete authorized selection and the authority's clinic identity mapping across original readback. A scope change with identical PDF bytes still prevents export.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -23,7 +23,7 @@ const clinic = {kind: 'disclosed', invoiceReference, manifestVersion, grant: {id
 const pdfPath = '/api/invoices/pdf'
 const baseQuery = 'invoice=' + invoiceReference + '&version=' + manifestVersion
 
-function fixture(origin, initial, condition = 'stable') {
+function fixture(origin, initial, condition = 'stable', issuer = issuerReference, projected = projection) {
   let calls = 0
   const gatewayReads = []
   const documents = sdk.createAuthorizedPortalInvoiceDocuments({
@@ -33,7 +33,7 @@ function fixture(origin, initial, condition = 'stable') {
       if (cookie !== 'session=current' || reference !== invoiceReference || version !== manifestVersion) return undefined
       if (condition === 'revoked' && calls > 1) return undefined
       const active = condition === 'switched-scope' && calls > 1 ? {...initial, gatewayAccessToken: 'new-scope-token'} : initial
-      return {issuerReference, pdf: active, projection: condition === 'pdf-only' ? undefined : projection}
+      return {issuerReference: issuer, pdf: active, projection: condition === 'pdf-only' ? undefined : projected}
     },
     createPdfRoute({resolveSelection}) {
       return async request => {
@@ -48,6 +48,7 @@ function fixture(origin, initial, condition = 'stable') {
     },
     buildCollection(input) {
       assert.equal(input.document.claims[DocumentReferenceClaim.Location], origin + pdfPath + '?' + baseQuery)
+      assert.equal(input.invoice.claims[InvoiceClaim.Issuer], projected.invoice.claims[InvoiceClaim.Issuer])
       return {resourceType: 'Bundle', type: 'collection', entry: [
         {resource: {resourceType: 'Invoice'}}, {resource: {resourceType: 'DocumentReference'}},
         {resource: {resourceType: 'Provenance'}},
@@ -74,6 +75,22 @@ test('pins the version, private PDF and unsigned export for both index and discl
     }
     assert.equal(access.gatewayReads.length, 3)
     assert.ok(access.gatewayReads.every(read => read.gatewayAccessToken === selection.gatewayAccessToken))
+  }
+})
+
+test('projects the clinical issuer only through the authority mapping for the verified commercial issuer', async () => {
+  const origin = 'https://personal.example.invalid'
+  const commercialIssuer = 'did:web:clinic.example.invalid'
+  const current = {...holder, issuerReference: commercialIssuer}
+  const mapped = {...projection, fhirIssuerReference: issuerReference}
+  const documents = fixture(origin, current, 'stable', commercialIssuer, mapped)
+  assert.equal((await documents.pdf()).status, 200)
+  assert.equal((await documents.fhir('5.0')).status, 200)
+  for (const selection of [projection, {...mapped, fhirIssuerReference: 'Organization/unrelated-clinic'}]) {
+    const denied = fixture(origin, current, 'stable', commercialIssuer, selection)
+    assert.equal((await denied.fhir('5.0')).status, 404)
+    assert.equal(denied.gatewayReads.length, 0)
+    assert.equal((await denied.pdf()).status, 200)
   }
 })
 
