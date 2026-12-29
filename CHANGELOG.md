@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve the enrolled payer's projected benefit type through the authorized emergency query. The host can bind the FHIR Data Utils balance reader without duplicating its rules or casting the returned benefits.
+  A local trial used the packed FHIR Data Utils balance reader with the synthetic veterinary payer, verified deductible and out of pocket amounts and coinsurance, denied a revoked responsible-person grant, and started care during payer unavailability.
+
 - Dispatch the signed licence invoice from the portal's already authenticated sandbox Order without sending a second payment confirmation during the same request.
   The local Gateway test filed the original PDF, UBL and payment receipt from the same confirmed Order, registered the organization's proof and recovered the same three originals on retry.
 

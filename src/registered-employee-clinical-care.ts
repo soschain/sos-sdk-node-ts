@@ -62,7 +62,7 @@ export type RegisteredEmergencyCallbackRecipientResolver = (
 ) => Promise<Readonly<{
  subjectReference: string; subjectIdentifier: string; requesterReference: string; recipientActorIdentifier: string;
 }>>
-type PayerEligibilityClient = ReturnType<typeof createPayerCoverageEligibilityClient>
+type PayerEligibilityClient<Benefits extends object = object> = ReturnType<typeof createPayerCoverageEligibilityClient<Benefits>>
 type PayerEligibilityQuery = Parameters<PayerEligibilityClient['query']>[0]
 
 type EmergencyCoverageBinding = Readonly<{
@@ -80,9 +80,9 @@ type AnimalCoverageAuthority = Readonly<{
 }>
 
 /** The owning BFF resolves current coverage and payer authority for the signed Task and subject. */
-export type RegisteredEmergencyCoverageResolver = (binding: EmergencyCoverageBinding) => Promise<Readonly<{
+export type RegisteredEmergencyCoverageResolver<Benefits extends object = object> = (binding: EmergencyCoverageBinding) => Promise<Readonly<{
  subjectReference: string;
- payer: PayerEligibilityClient;
+ payer: PayerEligibilityClient<Benefits>;
  claims: PayerEligibilityQuery['claims'];
  bearerToken: PayerEligibilityQuery['bearerToken'];
  animalAuthority?: AnimalCoverageAuthority;
@@ -223,11 +223,11 @@ export class RegisteredEmployeeClinicalCareClient{
   const opened=await this.#open(input),rows=await this.#read(opened);await opened.guard();return rows
  }
  /** Queries an enrolled payer separately from clinical Task transitions. */
- async queryEmergencyCoverageEligibility(
+ async queryEmergencyCoverageEligibility<Benefits extends object>(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
-  resolveCoverage: RegisteredEmergencyCoverageResolver,
- ): Promise<Awaited<ReturnType<PayerEligibilityClient['query']>>> {
+  resolveCoverage: RegisteredEmergencyCoverageResolver<Benefits>,
+ ): Promise<Awaited<ReturnType<PayerEligibilityClient<Benefits>['query']>>> {
   const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
   const opened = await this.#open(input)
   const {sector, tenantId} = opened.before.route
