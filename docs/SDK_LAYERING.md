@@ -63,3 +63,21 @@ can describe the booking action when they fit the sector. Schema.org
 Capacity, holds, revision checks and staff access remain application rules.
 The sector-neutral calendar and reservation record contracts, non-health
 runtime adapter and non-health booking acceptance test are pending.
+
+## Payer eligibility
+
+The host authorizes the clinical actor for the encounter, resolves the
+enrolled payer and selects the payer endpoint and audience-specific access
+token. The Node SDK passes the shared one-coverage, one-service FHIR R4
+`CoverageEligibilityRequest` to the configured synchronous endpoint. It
+correlates a complete response to the original request, patient, payer,
+coverage, service and purpose before returning flat claims.
+
+The application can continue care when the payer answer is unavailable.
+Preserve the difference between a confirmed inactive policy and an unknown
+answer. Reported benefits remain payer information. Claim adjudication and
+payment reconciliation are subsequent operations. Apply Da Vinci guides at
+their corresponding boundaries, such as PAS for prior authorization.
+
+[HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
+[HL7 Da Vinci Prior Authorization Support](https://hl7.org/fhir/us/davinci-pas/)
