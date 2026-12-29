@@ -16,6 +16,7 @@ import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds a
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
 import type {createPayerCoverageEligibilityClient} from './payer-coverage-eligibility.js'
+import type {createPayerPriorAuthorizationInquiryClient} from './payer-pas-inquiry.js'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
@@ -65,7 +66,7 @@ export type RegisteredEmergencyCallbackRecipientResolver = (
 type PayerEligibilityClient<Benefits extends object = object> = ReturnType<typeof createPayerCoverageEligibilityClient<Benefits>>
 type PayerEligibilityQuery = Parameters<PayerEligibilityClient['query']>[0]
 
-type EmergencyCoverageBinding = Readonly<{
+type EmergencyPayerBinding = Readonly<{
  taskReference: string; subjectReference: string; serviceRequestReference: string;
  providerDid: string; organizationReference: string; responderReference: string;
  sector: typeof DataspaceSectors.HealthCare | typeof DataspaceSectors.AnimalCare;
@@ -74,13 +75,13 @@ type AnimalCoverageAuthority = Readonly<{
  animalSubjectReference: string
  payerPatientReference: string
  /** Verify the responsible person's current grant to disclose this animal and service to the enrolled payer. */
- isResponsiblePersonAuthorizationCurrent(binding: EmergencyCoverageBinding & Readonly<{
+ isResponsiblePersonAuthorizationCurrent(binding: EmergencyPayerBinding & Readonly<{
   payerPatientReference: string; coverageReference: string; insurerReference: string; productOrService: string
  }>): Promise<boolean>
 }>
 
 /** The owning BFF resolves current coverage and payer authority for the signed Task and subject. */
-export type RegisteredEmergencyCoverageResolver<Benefits extends object = object> = (binding: EmergencyCoverageBinding) => Promise<Readonly<{
+export type RegisteredEmergencyCoverageResolver<Benefits extends object = object> = (binding: EmergencyPayerBinding) => Promise<Readonly<{
  subjectReference: string;
  payer: PayerEligibilityClient<Benefits>;
  claims: PayerEligibilityQuery['claims'];
@@ -89,6 +90,19 @@ export type RegisteredEmergencyCoverageResolver<Benefits extends object = object
  /** Read current coverage and permission for the exact scoped request, including recipient authority. */
  isCurrent(): Promise<boolean>;
 }> | undefined>
+type PayerPriorAuthorizationClient = ReturnType<typeof createPayerPriorAuthorizationInquiryClient>
+type PriorAuthorizationInquiry = Parameters<PayerPriorAuthorizationClient['inquire']>[0]
+
+/** The trusted host resolves the exact existing authorization for the signed human Task and service. */
+export type RegisteredEmergencyPriorAuthorizationResolver = (binding: EmergencyPayerBinding) => Promise<Readonly<{
+ subjectReference: string
+ serviceRequestReference: string
+ payer: PayerPriorAuthorizationClient
+ inquiry: Omit<PriorAuthorizationInquiry, 'isCurrent'>
+ /** Recheck permission to send this specific inquiry and disclose the returned review. */
+ isCurrent(): Promise<boolean>
+}> | undefined>
+
 export class RegisteredEmployeeClinicalCareDeniedError extends Error{
  constructor(readonly reason:string='binding_denied',readonly status=403){super(`registered_employee_clinical_care_${reason}`)}
 }
@@ -103,7 +117,7 @@ type IntakeResource = 'ServiceRequest' | 'Task' | 'Communication'
 type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>}
 
 /**
- * Fixed emergency intake, Task triage, eligibility inquiry and assignee callback publication for a registered employee. Recorded DCR identity is only
+ * Fixed emergency intake, Task triage, payer inquiries and assignee callback publication for a registered employee. Recorded DCR identity is only
  * a custody prerequisite; current local Encounter Consent is separate, and
  * GW remains authoritative for clinical permissions and active licences.
  * No path/resource/action transport escape hatch, controller admission,
@@ -222,34 +236,45 @@ export class RegisteredEmployeeClinicalCareClient{
  async listEmergencyTriageTasks(input:RegisteredEmployeeClinicalCareInput):Promise<readonly RegisteredEmployeeClinicalTask[]>{
   const opened=await this.#open(input),rows=await this.#read(opened);await opened.guard();return rows
  }
+ async #openAssignedPayerTask(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: Readonly<{taskReference: string}>,
+  operation: 'coverage' | 'prior_authorization',
+ ) {
+  const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
+  const opened = await this.#open(input)
+  const {sector, tenantId} = opened.before.route
+  const animal = sector === DataspaceSectors.AnimalCare
+  if (sector !== DataspaceSectors.HealthCare && !(operation === 'coverage' && animal)) {
+   throw denied(operation === 'coverage' ? 'coverage_clinical_sector_required' : 'prior_authorization_human_sector_required')
+  }
+  const row = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
+  if (!row) throw denied(`${operation}_task_not_found`, 404)
+  const task = readEmergencyTriageTask(row.entry)
+  if (task.ownerReference !== opened.before.responder) throw denied(`${operation}_task_owner_required`)
+  if (task.status !== 'accepted' && task.status !== 'in-progress') throw denied(`${operation}_task_inactive`, 409)
+
+  const binding: EmergencyPayerBinding = Object.freeze({
+   taskReference, subjectReference: task.subjectReference, serviceRequestReference: task.focusReference,
+   providerDid: this.#options.gateway.providerDid, organizationReference: `Organization/${tenantId}`,
+   responderReference: opened.before.responder, sector,
+  })
+  return {opened, row, binding, animal}
+ }
+
  /** Queries an enrolled payer separately from clinical Task transitions. */
  async queryEmergencyCoverageEligibility<Benefits extends object>(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
   resolveCoverage: RegisteredEmergencyCoverageResolver<Benefits>,
  ): Promise<Awaited<ReturnType<PayerEligibilityClient<Benefits>['query']>>> {
-  const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
-  const opened = await this.#open(input)
-  const {sector, tenantId} = opened.before.route
-  const animal = sector === DataspaceSectors.AnimalCare
-  if (sector !== DataspaceSectors.HealthCare && !animal) throw denied('coverage_clinical_sector_required')
-  const row = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
-  if (!row) throw denied('coverage_task_not_found', 404)
-  const task = readEmergencyTriageTask(row.entry)
-  if (task.ownerReference !== opened.before.responder) throw denied('coverage_task_owner_required')
-  if (task.status !== 'accepted' && task.status !== 'in-progress') throw denied('coverage_task_inactive', 409)
-
-  const binding: EmergencyCoverageBinding = Object.freeze({
-   taskReference, subjectReference: task.subjectReference, serviceRequestReference: task.focusReference,
-   providerDid: this.#options.gateway.providerDid, organizationReference: `Organization/${tenantId}`,
-   responderReference: opened.before.responder, sector,
-  })
+  const {opened, row, binding, animal} = await this.#openAssignedPayerTask(input, command, 'coverage')
   const coverage = await resolveCoverage(binding)
   if (!coverage) {
    await opened.guard()
    return {status: 'unavailable'}
   }
-  if (coverage.subjectReference !== task.subjectReference) throw denied('coverage_subject_mismatch')
+  if (coverage.subjectReference !== binding.subjectReference) throw denied('coverage_subject_mismatch')
 
   const claims = {...coverage.claims}
   const {payer, bearerToken} = coverage
@@ -280,6 +305,34 @@ export class RegisteredEmployeeClinicalCareClient{
   }
   await requireCurrent()
   const result = await payer.query({requestId: randomUUID(), claims, bearerToken})
+  await requireCurrent()
+  return result
+ }
+
+ /** Looks up an existing preauthorization under current human care and disclosure authority. */
+ async queryEmergencyPriorAuthorization(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: Readonly<{taskReference: string}>,
+  resolveAuthorization: RegisteredEmergencyPriorAuthorizationResolver,
+ ): Promise<Awaited<ReturnType<PayerPriorAuthorizationClient['inquire']>>> {
+  const {opened, row, binding} = await this.#openAssignedPayerTask(input, command, 'prior_authorization')
+  const selected = await resolveAuthorization(binding)
+  if (!selected) {
+   await opened.guard()
+   return {status: 'unavailable'}
+  }
+  if (selected.subjectReference !== binding.subjectReference || selected.serviceRequestReference !== binding.serviceRequestReference) {
+   throw denied('prior_authorization_encounter_mismatch')
+  }
+  const requireCurrent = async () => {
+   await this.#assertCurrentTask(opened, row, 'prior_authorization_task_changed')
+   if (await selected.isCurrent() !== true) throw denied('prior_authorization_revoked')
+   await opened.guard()
+   return true
+  }
+  const inquiry = structuredClone(selected.inquiry)
+  await requireCurrent()
+  const result = await selected.payer.inquire({...inquiry, isCurrent: requireCurrent})
   await requireCurrent()
   return result
  }

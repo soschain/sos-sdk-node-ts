@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind manual PAS lookups to the human emergency Task's current assignee, subject and service. Recheck the independent disclosure grant and Task before and after the payer read. Keep the triage transition available during payer outage.
+
 - Query an enrolled Da Vinci PAS endpoint for the review action on one authorized claim item. Preserve pending results and keep the response separate from invoice adjudication and emergency triage.
 
 - Require an enrolled commercial insurer and a billing-authority binding to the exact tenant, recipient, issuer, signed invoice version and PDF before a payer decision can supply settlement amounts.

@@ -111,8 +111,18 @@ An unlinked response or an ambiguous match stays unavailable.
 [HL7 Da Vinci PAS inquiry operation](https://hl7.org/fhir/us/davinci-pas/en/OperationDefinition-Claim-inquiry.html)
 
 The operation returns the payer's item review code and optional review
-reference. A completed exchange can carry a pending item review. Starting
-emergency care, submitting authorization requests, tracking subscription
+reference. A completed exchange can carry a pending item review.
+`RegisteredEmployeeClinicalCareClient.queryEmergencyPriorAuthorization`
+accepts only the Task reference from the clinical command. The signed
+human Task must be accepted or in progress and assigned to the current
+professional. The trusted resolver binds the existing authorization to
+the same subject and service request and checks an independent disclosure
+grant. Reassignment, a changed Task version or withdrawal of that grant
+withholds the payer's result. The registered-client test uses a signed
+Gateway fixture and a synthetic PAS endpoint over HTTP. It starts care
+with the payer unavailable.
+
+Starting emergency care, submitting authorization requests, tracking subscription
 notifications and reconciling final invoice amounts remain independent
 operations. Local HTTP tests exercise completed and pending reviews,
 outage, access withdrawal and rejection of a final billing response on
