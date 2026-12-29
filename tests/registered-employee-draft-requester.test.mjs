@@ -163,6 +163,7 @@ test('withdraws the exact registered notice from its signed current claims and w
  const resource = {resourceType: 'CommunicationRequest', id: safe.wearableUuid, meta: {claims: original}}
  const seen = []
  let pending
+ let substituteHistory = false
  const opened = await api.openRegisteredEmployeePublicNotifications({
   ...s.options,
   resolveGateway: () => ({
@@ -181,11 +182,24 @@ test('withdraws the exact registered notice from its signed current claims and w
     return Response.json({}, {status: 202})
    }
    assert.equal(message.thid, pending.message.thid)
-   const next = pending.path.endsWith('_search') ? resource : {...resource, meta: {claims: {
+   const searchStatus = pending.message.body.data[0].resource.meta.claims[CommunicationRequestClaim.Status]
+   const next = pending.path.endsWith('_search') && searchStatus !== 'revoked' ? resource : {...resource, meta: {claims: {
     ...original, [CommunicationRequestClaim.Status]: ['revoked'], 'CommunicationRequest.meta.versionId': ['zWithdrawnNoticeRevision'],
    }}}
+   const archive = pending.message.body.publicNoticeHistory
+   const historyBody = archive ? {
+    publicNoticeHistory: {hasUnarchivedHistory: false},
+    data: [{
+     resource: {...resource, meta: {claims: {...original,
+      [CommunicationRequestClaim.Requester]: [substituteHistory ? `PractitionerRole/${safe.wearableUuid}` : practitionerRole],
+      [CommunicationRequestClaim.Status]: ['revoked'], 'CommunicationRequest.meta.versionId': ['zWithdrawnNoticeRevision'],
+     }}},
+     meta: {publicNoticeRevision: {sequence: 1, recordedAt: '2030-01-01T00:02:00.000Z', publicationSecond: 1893456000}},
+     response: {status: '200'},
+    }],
+   } : undefined
    const response = await gateway.packForRecipientWithContext({
-    iss: tenantDid, aud: actorDid, thid: message.thid, body: {data: [{resource: next, response: {status: '200'}}]},
+    iss: tenantDid, aud: actorDid, thid: message.thid, body: historyBody ?? {data: [{resource: next, response: {status: '200'}}]},
    }, actorDid, {context})
    return Response.json({response})
   },
@@ -206,6 +220,30 @@ test('withdraws the exact registered notice from its signed current claims and w
  const submitted = seen[2].message.body.data[0]
  assert.deepEqual(submitted.request, {method: 'PUT', url: `CommunicationRequest/${safe.wearableUuid}`, ifMatch: 'W/"zActiveNoticeRevision"'})
  assert.deepEqual(submitted.resource.meta.claims, {...original, [CommunicationRequestClaim.Status]: ['revoked']})
+ const history = await opened.listPublicNotificationHistory({id: safe.wearableUuid, datasetName, beforeSequence: 2})
+ assert.deepEqual(history, {
+  revisions: [{
+   id: safe.wearableUuid, datasetName, subject: 'Plasma appointments available', status: 'revoked',
+   publishedAt: '2030-01-01T00:00:00.000Z', validUntil: '2030-01-02T00:00:00.000Z',
+   sequence: 1, recordedAt: '2030-01-01T00:02:00.000Z', publicationSecond: 1893456000,
+   versionId: 'zWithdrawnNoticeRevision', requester: practitionerRole,
+  }],
+  hasUnarchivedHistory: false,
+ })
+ const historyQuery = seen[3].message.body
+ assert.deepEqual(historyQuery.publicNoticeHistory, {beforeSequence: 2})
+ assert.equal(historyQuery.data[0].resource.id, safe.wearableUuid)
+ assert.deepEqual(historyQuery.data[0].resource.meta.claims, {
+  [PublicAlertOperationalClaim.DatasetName]: datasetName, [CommunicationRequestClaim.Requester]: practitionerRole,
+ })
+ await assert.rejects(opened.listPublicNotificationHistory({id: safe.wearableUuid, datasetName, beforeSequence: '2'}), {status: 403})
+ assert.equal(seen.length, 4)
+ substituteHistory = true
+ await assert.rejects(opened.listPublicNotificationHistory({id: safe.wearableUuid, datasetName}), {status: 502})
+ const [archived] = await opened.listPublicNotifications(datasetName, 'revoked')
+ assert.equal(archived.status, 'revoked')
+ assert.equal(seen.at(-1).message.body.data[0].resource.meta.claims[CommunicationRequestClaim.Status], 'revoked')
+
 })
 
 test('admits the completed organization under its configured enrollment host without a lookup-directory tenant entry',async()=>{
