@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Deliver the issued clinic PDF and UBL to the approved recipient index from an authenticated collection bound to the exact clinical subject. Return successful delivery only after clinic proof registration.
+  A local trial used the FHIR and SOS packages with the Antifraud Gateway, Firestore emulator and an enrolled synthetic clinic signing key. It recovered both originals, preserved one proof on retry, rejected a different patient with the same billing recipient, denied a separate tenant, and derived unsigned FHIR R4 and R5 from the verified PDF.
+
 - Resolve commercial invoice settlement allocations using the exact final payer decision version and the signed invoice amount. Keep adjudication distinct from the transfer receipts.
   The packed FHIR and Node SDKs drove a synthetic payer over HTTP into the local Antifraud Gateway and Firestore emulator. The trial reconciled direct payment and reimbursement, recovered the exact signed PDF during a payer outage, and verified access revocation and cross-tenant denial. The provider receipts were simulated.
 

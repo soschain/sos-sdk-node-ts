@@ -107,6 +107,15 @@ commercial references and amounts only when both reported amounts
 reconcile against the invoice total in the selected currency. The payment
 provider supplies separate evidence of settled transfers.
 
+For clinic invoice delivery, the host selects the authenticated EHR
+collection, subject, billing recipient and enrolled destination index.
+`dispatchIssuedClinicInvoice` retrieves the bound PDF and UBL through the
+FHIR reader. The host resolves the current recipient routing, maps the
+FHIR issuer to the enrolled clinic and delegates filing and proof
+registration to the shared Antifraud signed invoice delivery service.
+The registered invoice version must be available before the portal
+offers the verified original or its derived FHIR export.
+
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
 [HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
 [HL7 Benefit Type Codes](https://terminology.hl7.org/7.4.0/en/CodeSystem-benefit-type.html)
