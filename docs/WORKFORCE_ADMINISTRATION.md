@@ -51,6 +51,20 @@ A failed host response or a collection for a different offer, tenant,
 issuer or invoice cannot enter the delivery flow. Retry the same approved
 Offer and Checkout Session when delivery has to resume.
 
+`dispatchSandboxLicenseInvoice` composes the registered confirmation, the
+FHIR `readIssuedInvoiceCollection` reader and the approved signed invoice
+sender. Give the resolver the current seller and buyer enrollment. Its send
+operation uses the Antifraud sender with that enrollment and current scoped
+credentials. Keep the exact PDF, UBL and separate receipt content identifiers
+across retries and wait for proof registration before reporting delivery.
+
+A composed local run used a synthetic confirmed collection, the canonical
+FHIR reader and the addressed Antifraud Gateway with Firestore emulation.
+The buyer recovered all three original files. Retrying returned the same
+delivery receipts, and both invoice representations resolved to the
+registered organization proof. This run covers delivery after confirmation.
+The live payment provider and application wiring have separate gates.
+
 Host registry routing is explicit constructor configuration:
 `hostRegistry: {hostDid, jurisdiction, hostNetwork, responseIssuer,
 secureTransportAdapter}`. Its independently configured gateway keys and response
