@@ -83,9 +83,26 @@ clinical state.
 
 The application can continue care when the payer answer is unavailable.
 Preserve the difference between a confirmed inactive policy and an unknown
-answer. Reported benefits remain payer information. Claim adjudication and
-payment reconciliation are subsequent operations. Apply Da Vinci guides at
-their corresponding boundaries, such as PAS for prior authorization.
+answer. The owning BFF can select the FHIR Data Utils
+`readCoverageEligibilityBalances` reader as its `projectBenefits` callback
+and supply the enrolled payer's network, individual or family unit, term,
+currency and benefit codes. The emergency query retains the callback's
+return type. A positive, correlated eligibility answer can carry balances
+whose allowed, used or remaining amounts are unknown. The view should
+preserve those missing values. When validation rejects the benefit
+projection, the client still returns the correlated coverage answer.
+
+Claim adjudication and payment reconciliation are subsequent operations.
+Use Da Vinci CRD to discover coverage requirements, DTR for documentation
+rules and templates, and PAS for applicable prior authorization. PCT
+addresses estimates and price transparency. PDex addresses payer data
+exchange. Each integration has its own profile and endpoint requirements.
 
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
+[HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
+[HL7 Benefit Type Codes](https://terminology.hl7.org/7.4.0/en/CodeSystem-benefit-type.html)
+[HL7 Da Vinci Coverage Requirements Discovery](https://hl7.org/fhir/us/davinci-crd/)
+[HL7 Da Vinci Documentation Templates and Rules](https://hl7.org/fhir/us/davinci-dtr/)
 [HL7 Da Vinci Prior Authorization Support](https://hl7.org/fhir/us/davinci-pas/)
+[HL7 Da Vinci Patient Cost Transparency](https://hl7.org/fhir/us/davinci-pct/)
+[HL7 Da Vinci Payer Data Exchange](https://hl7.org/fhir/us/davinci-pdex/)

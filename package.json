@@ -196,7 +196,8 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "test": "npm run build && npm run test:types && node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:types": "tsc --strict --noEmit --module NodeNext --target ES2022 tests/types/payer-coverage-result.ts",
     "check": "npm run typecheck && npm test",
     "prepack": "npm run check"
   },
