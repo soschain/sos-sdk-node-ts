@@ -14,6 +14,8 @@ import {
 import {createCommMsgExtendedDraft} from 'sos-sdk-core-ts/communication-message-draft'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
+import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
+import type {createPayerCoverageEligibilityClient} from './payer-coverage-eligibility.js'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
@@ -60,6 +62,21 @@ export type RegisteredEmergencyCallbackRecipientResolver = (
 ) => Promise<Readonly<{
  subjectReference: string; subjectIdentifier: string; requesterReference: string; recipientActorIdentifier: string;
 }>>
+type PayerEligibilityClient = ReturnType<typeof createPayerCoverageEligibilityClient>
+type PayerEligibilityQuery = Parameters<PayerEligibilityClient['query']>[0]
+
+/** The owning BFF resolves current coverage and payer authority for the signed Task and subject. */
+export type RegisteredEmergencyCoverageResolver = (binding: Readonly<{
+ taskReference: string; subjectReference: string; serviceRequestReference: string;
+ providerDid: string; organizationReference: string; responderReference: string;
+}>) => Promise<Readonly<{
+ subjectReference: string;
+ payer: PayerEligibilityClient;
+ claims: PayerEligibilityQuery['claims'];
+ bearerToken: PayerEligibilityQuery['bearerToken'];
+ /** Read current coverage and permission for the exact scoped request, including recipient authority. */
+ isCurrent(): Promise<boolean>;
+}> | undefined>
 export class RegisteredEmployeeClinicalCareDeniedError extends Error{
  constructor(readonly reason:string='binding_denied',readonly status=403){super(`registered_employee_clinical_care_${reason}`)}
 }
@@ -74,7 +91,7 @@ type IntakeResource = 'ServiceRequest' | 'Task' | 'Communication'
 type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>}
 
 /**
- * Fixed emergency intake, Task triage and assignee callback publication for a registered employee. Recorded DCR identity is only
+ * Fixed emergency intake, Task triage, eligibility inquiry and assignee callback publication for a registered employee. Recorded DCR identity is only
  * a custody prerequisite; current local Encounter Consent is separate, and
  * GW remains authoritative for clinical permissions and active licences.
  * No path/resource/action transport escape hatch, controller admission,
@@ -193,6 +210,45 @@ export class RegisteredEmployeeClinicalCareClient{
  async listEmergencyTriageTasks(input:RegisteredEmployeeClinicalCareInput):Promise<readonly RegisteredEmployeeClinicalTask[]>{
   const opened=await this.#open(input),rows=await this.#read(opened);await opened.guard();return rows
  }
+ /** Queries an enrolled payer separately from clinical Task transitions. */
+ async queryEmergencyCoverageEligibility(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: Readonly<{taskReference: string}>,
+  resolveCoverage: RegisteredEmergencyCoverageResolver,
+ ): Promise<Awaited<ReturnType<PayerEligibilityClient['query']>>> {
+  const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
+  const opened = await this.#open(input)
+  if (opened.before.route.sector !== DataspaceSectors.HealthCare) throw denied('coverage_human_sector_required')
+  const row = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
+  if (!row) throw denied('coverage_task_not_found', 404)
+  const task = readEmergencyTriageTask(row.entry)
+  if (task.ownerReference !== opened.before.responder) throw denied('coverage_task_owner_required')
+  if (task.status !== 'accepted' && task.status !== 'in-progress') throw denied('coverage_task_inactive', 409)
+
+  const coverage = await resolveCoverage({
+   taskReference, subjectReference: task.subjectReference, serviceRequestReference: task.focusReference,
+   providerDid: this.#options.gateway.providerDid, organizationReference: `Organization/${opened.before.route.tenantId}`,
+   responderReference: opened.before.responder,
+  })
+  if (!coverage) {
+   await opened.guard()
+   return {status: 'unavailable'}
+  }
+  if (coverage.subjectReference !== task.subjectReference) throw denied('coverage_subject_mismatch')
+
+  const claims = {...coverage.claims}
+  const bearerToken = coverage.bearerToken
+  const requireCurrent = async () => {
+   await this.#assertCurrentTask(opened, row, 'coverage_task_changed')
+   if (await coverage.isCurrent() !== true) throw denied('coverage_authorization_revoked')
+   await opened.guard()
+  }
+  await requireCurrent()
+  const result = await coverage.payer.query({requestId: randomUUID(), claims, bearerToken})
+  await requireCurrent()
+  return result
+ }
+
  /** Publishes one trusted intake graph under the current responder's scoped clinical custody. */
  async projectEmergencyIntake(input: RegisteredEmployeeClinicalCareInput, entries: readonly FlatClaimResourceEntry[]): Promise<void> {
   const serviceRequest = entries.find(entry => entry.resourceType === 'ServiceRequest')
@@ -232,7 +288,7 @@ export class RegisteredEmployeeClinicalCareClient{
   if (media !== 'audio' && media !== 'video') throw denied('callback_media_invalid', 400)
   const opened = await this.#open(input)
   const binding = await this.#resolveCallback(opened, taskReference, resolveRecipient, media)
-  await this.#assertCurrentCallbackTask(opened, binding.row)
+  await this.#assertCurrentTask(opened, binding.row, 'callback_task_changed')
   const event = normalizePortalRtcCallEvent({
    version: 1, callId: randomUUID(), threadId: binding.threadId, subjectIdentifier: binding.subjectIdentifier,
    professionalGroupReference: binding.professionalGroupReference, callerActorIdentifier: binding.callerActorIdentifier,
@@ -263,7 +319,7 @@ export class RegisteredEmployeeClinicalCareClient{
   const terminal = events.filter(event => event.state !== PortalRtcCallState.Ringing && event.state !== PortalRtcCallState.Received)
   if (new Set(terminal.map(event => event.state)).size > 1) throw denied('callback_terminal_state_ambiguous', 409)
   const current = terminal[0] ?? events.find(event => event.state === PortalRtcCallState.Received) ?? events[0]
-  await this.#assertCurrentCallbackTask(opened, binding.row)
+  await this.#assertCurrentTask(opened, binding.row, 'callback_task_changed')
   if (current.state === PortalRtcCallState.Ringing && outcome === undefined) throw denied('callback_outcome_required', 400)
   const state = resolvePortalRtcCallTerminalState(current.state, outcome)
   if (state === current.state) return current
@@ -304,9 +360,9 @@ export class RegisteredEmployeeClinicalCareClient{
   }
  }
 
- async #assertCurrentCallbackTask(opened: OpenedClinicalCare, row: RegisteredEmployeeClinicalTask) {
+ async #assertCurrentTask(opened: OpenedClinicalCare, row: RegisteredEmployeeClinicalTask, reason: string) {
   const latest = (await this.#read(opened)).find(candidate => candidate.entry.reference === row.entry.reference)
-  if (!latest || !same(latest, row)) throw denied('callback_task_changed', 409)
+  if (!latest || !same(latest, row)) throw denied(reason, 409)
  }
 
  async #readCallbackEvents(opened: OpenedClinicalCare, binding: Readonly<{

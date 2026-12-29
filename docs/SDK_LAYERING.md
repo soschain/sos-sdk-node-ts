@@ -73,6 +73,14 @@ token. The Node SDK passes the shared one-coverage, one-service FHIR R4
 correlates a complete response to the original request, patient, payer,
 coverage, service and purpose before returning flat claims.
 
+The registered-employee client reads the signed Gateway triage task and
+requires the human-care actor assigned to an accepted or in-progress task.
+The BFF resolves the coverage, payer mapping and disclosure authority for
+the exact subject and service request. Clinical custody alone does not grant
+disclosure to an insurer. The client rechecks both the task and independent
+coverage authority around the payer request. This inquiry changes no
+clinical state.
+
 The application can continue care when the payer answer is unavailable.
 Preserve the difference between a confirmed inactive policy and an unknown
 answer. Reported benefits remain payer information. Claim adjudication and
