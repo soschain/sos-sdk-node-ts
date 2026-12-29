@@ -439,6 +439,87 @@ test('queries coverage over HTTP only for a currently assigned human triage task
  assert.equal(requests.length, 5)
 })
 
+test('binds a manual PAS lookup to the assigned human Task and starts care during a payer outage', async t => {
+ const fixtureState = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
+ const {command} = callbackFixture(fixtureState)
+ const client = new (need())(fixtureState.options)
+ const task = fixtureState.task.meta.claims
+ const patient = 'Patient/payer-member'
+ const insurer = 'Organization/payer'
+ const provider = 'Organization/clinic'
+ const coverage = 'Coverage/member-plan'
+ const claim = 'Claim/selected-prior-authorization'
+ const insurance = [{sequence: 1, focal: true, coverage: {reference: coverage}}]
+ const pas = 'http://hl7.org/fhir/us/davinci-pas/StructureDefinition/'
+ const requestBundle = {resourceType: 'Bundle', type: 'collection', entry: [{resource: {
+  resourceType: 'Claim', status: 'active', use: 'preauthorization', patient: {reference: patient},
+  insurer: {reference: insurer}, provider: {reference: provider}, insurance,
+ }}]}
+ let permission = true
+ let mode = 'answer'
+ const payerRequests = []
+ const server = createServer(async (request, response) => {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  payerRequests.push({path: request.url, body: JSON.parse(Buffer.concat(chunks))})
+  if (mode === 'offline') return response.writeHead(503).end()
+  if (mode === 'revoked') permission = false
+  if (mode === 'reassigned') task[T.Owner] = groupReference
+  const review = {resourceType: 'ClaimResponse', id: 'payer-review', status: 'active', use: 'preauthorization',
+   outcome: 'complete', patient: {reference: patient}, insurer: {reference: insurer}, request: {reference: claim}, insurance,
+   item: [{itemSequence: 1, adjudication: [{extension: [{url: pas + 'extension-reviewAction', extension: [{
+    url: pas + 'extension-reviewActionCode', valueCodeableConcept: {coding: [{system: 'https://codesystem.x12.org/005010/306', code: 'A4'}]},
+   }]}]}]}],
+  }
+  response.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify({resourceType: 'Parameters',
+   parameter: [{name: 'return', resource: {resourceType: 'Bundle', type: 'collection', entry: [{resource: review}]}}],
+  }))
+ })
+ server.listen(0, '127.0.0.1')
+ await once(server, 'listening')
+ t.after(() => {server.closeAllConnections(); server.close()})
+ const payer = api.createPayerPriorAuthorizationInquiryClient({baseUrl: 'http://127.0.0.1:' + server.address().port + '/fhir',
+  insurerReference: insurer, allowLoopbackHttp: true})
+ const selected = {subjectReference: task[T.For], serviceRequestReference: task[T.Focus], payer,
+  inquiry: {bundle: requestBundle, selection: {patient, provider, coverage, claim, itemSequence: 1}, bearerToken: 'synthetic-pas-token'},
+  async isCurrent() {return permission},
+ }
+ const resolve = async binding => {
+  assert.deepEqual(binding, {taskReference: command.taskReference, subjectReference: task[T.For],
+   serviceRequestReference: task[T.Focus], providerDid: fixtureState.profile.providerDid,
+   organizationReference: fixtureState.authorization.organizationReference,
+   responderReference: fixtureState.authorization.memberPractitionerRoleReference, sector: DataspaceSectors.HealthCare})
+  return selected
+ }
+ const query = (resolver = resolve, commandInput = {taskReference: command.taskReference}) =>
+  client.queryEmergencyPriorAuthorization(fixtureState.input, commandInput, resolver)
+ task[T.Owner] = groupReference
+ await assert.rejects(async () => query(() => assert.fail('unassigned Task cannot resolve an authorization')), /prior_authorization_task_owner_required/)
+ task[T.Owner] = fixtureState.authorization.memberPractitionerRoleReference
+ await assert.rejects(() => query(resolve, {taskReference: command.taskReference, patient}), /binding_denied/)
+ await assert.rejects(() => query(async () => ({...selected, subjectReference: 'Patient/foreign'})), /prior_authorization_encounter_mismatch/)
+ await assert.rejects(() => query(async () => ({...selected, serviceRequestReference: 'ServiceRequest/foreign'})), /prior_authorization_encounter_mismatch/)
+ assert.deepEqual(await query(async () => undefined), {status: 'unavailable'})
+ assert.equal(payerRequests.length, 0)
+ assert.deepEqual(await query(), {status: 'matched', reviewActionCode: 'A4', responseId: 'payer-review', itemSequence: 1})
+ assert.deepEqual(payerRequests[0], {path: '/fhir/Claim/$inquire', body: requestBundle})
+ mode = 'revoked'
+ await assert.rejects(() => query(), /prior_authorization_revoked/)
+ await assert.rejects(() => query(), /prior_authorization_revoked/)
+ assert.equal(payerRequests.length, 2)
+ mode = 'reassigned'
+ permission = true
+ await assert.rejects(() => query(), /prior_authorization_task_changed/)
+ task[T.Owner] = fixtureState.authorization.memberPractitionerRoleReference
+ mode = 'offline'
+ assert.deepEqual(await query(), {status: 'unavailable'})
+ assert.deepEqual(fixtureState.state.mutations, [])
+ const started = await client.transitionEmergencyTriageTask(fixtureState.input, {taskReference: command.taskReference, action: 'start'})
+ assert.equal(started.entry.claims[T.Status], 'in-progress')
+ assert.equal(fixtureState.state.mutations.length, 1)
+ assert.equal(payerRequests.length, 4)
+})
+
 test('checks the enrolled animal and responsible-person authority before and after a veterinary payer lookup', async t => {
  const s = await fixture('phone', HealthcareActorRoles.Veterinarian, DataspaceSectors.AnimalCare)
  const client = new (need())(s.options)
