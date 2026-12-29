@@ -13,6 +13,9 @@ import {MultichannelPermissionRoleClaims} from 'sos-data-utils-ts/multichannel-p
 import {Isco08Occupations} from 'antifraud-data-utils-ts'
 import {GatewayRequestEntryTypes,GatewayResponseEntryTypes} from 'sos-data-utils-ts/gateway-response-contract'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
+import {
+ buildDepartmentDirectoryResource,buildPlaceDirectoryResource,normalizeDirectoryFlatClaimsResource,
+} from 'sos-data-utils-ts/place-service-directory'
 
 const ctx={tenantId:safe.tenantId,jurisdiction:'ES-MD',sector:'health-care'}
 const gatewayDid=safe.didWeb,providerDid=`${gatewayDid}:${ctx.tenantId}:cds-es-md:v1:${ctx.sector}`
@@ -44,6 +47,40 @@ async function serve(handler,run){
  finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
 }
 function reply(res,message){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({response:JSON.stringify(message)}))}
+
+test('publishes a Place and its department through the registered controller routes',async()=>{
+ const place=buildPlaceDirectoryResource({id:safe.resourceUuid,organizationIdentifier:providerDid,
+  name:'Synthetic collection site',address:{addressCountry:'ES',addressRegion:ctx.jurisdiction,postalCode:'28001'},
+  position:{latitude:40,longitude:-3}})
+ const department=buildDepartmentDirectoryResource({id:safe.demoOrganizationUuids.healthCare,
+  legalOrganizationIdentifier:providerDid,name:'Synthetic collection department',placeIdentifiers:[place.id]})
+ const operationId='directory-'+safe.resourceUuid
+ let requested=0
+ for(const [method,target,wrongType] of [
+  ['publishDirectoryLocation',place,department],['publishDirectoryDepartment',department,place],
+ ]){
+  const path=`/${ctx.tenantId}/cds-${ctx.jurisdiction}/v1/${ctx.sector}/organization/org.schema/${target.resourceType}/_batch`
+  const resource=normalizeDirectoryFlatClaimsResource(target)
+  await serve(async(req,res,message)=>{
+   assert.equal(message.iss,controllerDid)
+   assert.equal(message.client_id,'registered-controller-client')
+   assert.equal(message.thid,operationId)
+   if(req.url===path){
+    requested++
+    assert.deepEqual(message.body.data[0].request,{method:'PUT',url:`${resource.resourceType}/${resource.id}`})
+    assert.deepEqual(message.body.data[0].resource,resource)
+    res.writeHead(202);res.end('{}');return
+   }
+   assert.equal(req.url,`${path}-response`)
+   reply(res,envelope(message,providerDid,[{response:{status:'200'},resource}]))
+  },async baseUrl=>{
+   const client=new WorkforceClient(options(baseUrl))
+   assert.deepEqual(await client[method]({resource:target,operationId}),{resourceId:target.id})
+   await assert.rejects(client[method]({resource:wrongType,operationId}),TypeError)
+  })
+ }
+ assert.equal(requested,2)
+})
 
 for(const [method,action] of [['publishOfferingCatalogue','_publish'],['publishIndividualOffering','_upsert']])test(`publishes unchanged JSON:API data to ${action} through registered controller custody`,async()=>{
  const document={jsonapi:{version:'1.1'},data:[{type:'Product',id:'example-tracker'}]}

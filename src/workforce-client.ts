@@ -34,7 +34,7 @@ import {projectResearchAssignmentRoster,projectWorkforceAdministration,readOrgan
 type Row=Record<string,unknown>
 type CatalogFormat='org.schema'|'org.hl7.fhir.r5'|'org.w3.dcat'
 type CatalogSearchType=DirectoryResourceType|'HealthcareService'|'Dataset'|'CatalogRecord'
-type CatalogWriteType='HealthcareService'|'Service'|'Provenance'|'Dataset'|'CatalogRecord'|'Distribution'|'DataService'
+type CatalogWriteType='HealthcareService'|'Place'|'Organization'|'Service'|'Provenance'|'Dataset'|'CatalogRecord'|'Distribution'|'DataService'
 const validCatalogWriteId=(format:CatalogFormat,id:unknown):boolean=>typeof id==='string'
  &&(format==='org.w3.dcat'?/^[A-Za-z0-9._:-]{1,256}$/u:/^[A-Za-z0-9.-]{1,64}$/u).test(id)
 const record=(value:unknown):Row|undefined=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Row:undefined
@@ -555,6 +555,20 @@ export class WorkforceClient{
  }>,pollOptions?:PollOptions){
   if(input.resource?.resourceType!=='HealthcareService'||!record(input.resource.meta?.claims))throw new TypeError('workforce_service_resource_invalid')
   return this.writeCatalogResource('org.hl7.fhir.r5','HealthcareService','POST',input.resource,input.operationId,pollOptions)
+ }
+
+ /** Upserts a public Place in the controller's organization directory. */
+ async publishDirectoryLocation(input:Readonly<{resource:DirectoryResource;operationId:string}>,pollOptions?:PollOptions){
+  const resource=normalizeDirectoryFlatClaimsResource(input.resource)
+  if(resource.resourceType!=='Place')throw new TypeError('workforce_directory_location_invalid')
+  return this.writeCatalogResource('org.schema','Place','PUT',resource,input.operationId,pollOptions)
+ }
+
+ /** Upserts the department that provides clinical services at a published Place. */
+ async publishDirectoryDepartment(input:Readonly<{resource:DirectoryResource;operationId:string}>,pollOptions?:PollOptions){
+  const resource=normalizeDirectoryFlatClaimsResource(input.resource)
+  if(resource.resourceType!=='Organization')throw new TypeError('workforce_directory_department_invalid')
+  return this.writeCatalogResource('org.schema','Organization','PUT',resource,input.operationId,pollOptions)
  }
 
  /** Upserts the public Schema.org directory projection. Commercial media and prices use the offering catalogue. */

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add registered workforce client methods for publishing organization locations and departments through the existing directory routes.
+
 - Submit the approved billing Claim for a closed encounter to an enrolled FHIR payer supporting conditional create. Recover the same payer Claim after an uncertain response, withhold mismatched content or withdrawn authority, and read adjudication separately.
 
 - Bind manual PAS lookups to the human emergency Task's current assignee, subject and service. Recheck the independent disclosure grant and Task before and after the payer read. Keep the triage transition available during payer outage.
