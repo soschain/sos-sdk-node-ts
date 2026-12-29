@@ -3,7 +3,7 @@ import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import type {ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
-import {CommunicationClaim,TaskClaim} from 'fhir-data-utils-ts/claims'
+import {CommunicationClaim,CoverageEligibilityRequestClaim,TaskClaim} from 'fhir-data-utils-ts/claims'
 import {CommunicationCategoryCodes,canonicalClinicalSubjectReference} from 'fhir-data-utils-ts'
 import {buildCommunicationParticipantSearchParameters} from 'fhir-data-utils-ts/communication-participant-search'
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
@@ -65,15 +65,27 @@ export type RegisteredEmergencyCallbackRecipientResolver = (
 type PayerEligibilityClient = ReturnType<typeof createPayerCoverageEligibilityClient>
 type PayerEligibilityQuery = Parameters<PayerEligibilityClient['query']>[0]
 
-/** The owning BFF resolves current coverage and payer authority for the signed Task and subject. */
-export type RegisteredEmergencyCoverageResolver = (binding: Readonly<{
+type EmergencyCoverageBinding = Readonly<{
  taskReference: string; subjectReference: string; serviceRequestReference: string;
  providerDid: string; organizationReference: string; responderReference: string;
-}>) => Promise<Readonly<{
+ sector: typeof DataspaceSectors.HealthCare | typeof DataspaceSectors.AnimalCare;
+}>
+type AnimalCoverageAuthority = Readonly<{
+ animalSubjectReference: string
+ payerPatientReference: string
+ /** Verify the responsible person's current grant to disclose this animal and service to the enrolled payer. */
+ isResponsiblePersonAuthorizationCurrent(binding: EmergencyCoverageBinding & Readonly<{
+  payerPatientReference: string; coverageReference: string; insurerReference: string; productOrService: string
+ }>): Promise<boolean>
+}>
+
+/** The owning BFF resolves current coverage and payer authority for the signed Task and subject. */
+export type RegisteredEmergencyCoverageResolver = (binding: EmergencyCoverageBinding) => Promise<Readonly<{
  subjectReference: string;
  payer: PayerEligibilityClient;
  claims: PayerEligibilityQuery['claims'];
  bearerToken: PayerEligibilityQuery['bearerToken'];
+ animalAuthority?: AnimalCoverageAuthority;
  /** Read current coverage and permission for the exact scoped request, including recipient authority. */
  isCurrent(): Promise<boolean>;
 }> | undefined>
@@ -218,18 +230,21 @@ export class RegisteredEmployeeClinicalCareClient{
  ): Promise<Awaited<ReturnType<PayerEligibilityClient['query']>>> {
   const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
   const opened = await this.#open(input)
-  if (opened.before.route.sector !== DataspaceSectors.HealthCare) throw denied('coverage_human_sector_required')
+  const {sector, tenantId} = opened.before.route
+  const animal = sector === DataspaceSectors.AnimalCare
+  if (sector !== DataspaceSectors.HealthCare && !animal) throw denied('coverage_clinical_sector_required')
   const row = (await this.#read(opened)).find(candidate => candidate.entry.reference === taskReference)
   if (!row) throw denied('coverage_task_not_found', 404)
   const task = readEmergencyTriageTask(row.entry)
   if (task.ownerReference !== opened.before.responder) throw denied('coverage_task_owner_required')
   if (task.status !== 'accepted' && task.status !== 'in-progress') throw denied('coverage_task_inactive', 409)
 
-  const coverage = await resolveCoverage({
+  const binding: EmergencyCoverageBinding = Object.freeze({
    taskReference, subjectReference: task.subjectReference, serviceRequestReference: task.focusReference,
-   providerDid: this.#options.gateway.providerDid, organizationReference: `Organization/${opened.before.route.tenantId}`,
-   responderReference: opened.before.responder,
+   providerDid: this.#options.gateway.providerDid, organizationReference: `Organization/${tenantId}`,
+   responderReference: opened.before.responder, sector,
   })
+  const coverage = await resolveCoverage(binding)
   if (!coverage) {
    await opened.guard()
    return {status: 'unavailable'}
@@ -237,14 +252,34 @@ export class RegisteredEmployeeClinicalCareClient{
   if (coverage.subjectReference !== task.subjectReference) throw denied('coverage_subject_mismatch')
 
   const claims = {...coverage.claims}
-  const bearerToken = coverage.bearerToken
+  const {payer, bearerToken} = coverage
+  const authority = coverage.animalAuthority
+  const payerPatientReference = claims[CoverageEligibilityRequestClaim.Patient]
+  const coverageReference = claims[CoverageEligibilityRequestClaim.Coverage]
+  const insurerReference = claims[CoverageEligibilityRequestClaim.Insurer]
+  const productOrService = claims[CoverageEligibilityRequestClaim.ProductOrService]
+  let verifyAnimalPermission: (() => Promise<boolean>) | undefined
+  if (animal) {
+   if (!authority || typeof authority.isResponsiblePersonAuthorizationCurrent !== 'function') {
+    throw denied('coverage_animal_binding_required')
+   }
+   if (authority.animalSubjectReference !== binding.subjectReference || !payerPatientReference
+    || authority.payerPatientReference !== payerPatientReference || !coverageReference || !insurerReference || !productOrService) {
+    throw denied('coverage_animal_binding_invalid')
+   }
+   const scope = Object.freeze({...binding, payerPatientReference, coverageReference, insurerReference, productOrService})
+   verifyAnimalPermission = authority.isResponsiblePersonAuthorizationCurrent.bind(authority, scope)
+  }
   const requireCurrent = async () => {
    await this.#assertCurrentTask(opened, row, 'coverage_task_changed')
    if (await coverage.isCurrent() !== true) throw denied('coverage_authorization_revoked')
+   if (verifyAnimalPermission && await verifyAnimalPermission() !== true) {
+    throw denied('coverage_responsible_person_authorization_revoked')
+   }
    await opened.guard()
   }
   await requireCurrent()
-  const result = await coverage.payer.query({requestId: randomUUID(), claims, bearerToken})
+  const result = await payer.query({requestId: randomUUID(), claims, bearerToken})
   await requireCurrent()
   return result
  }

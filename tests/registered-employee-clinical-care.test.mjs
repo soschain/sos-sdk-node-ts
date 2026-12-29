@@ -1,4 +1,4 @@
-// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials remain denials. A separate payer query works only for the current human assignee and an authorized coverage binding. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {once} from 'node:events'
@@ -400,7 +400,7 @@ test('queries coverage over HTTP only for a currently assigned human triage task
   assert.deepEqual(binding, {
    taskReference: command.taskReference, subjectReference, serviceRequestReference: task[T.Focus],
    providerDid: s.profile.providerDid, organizationReference: s.authorization.organizationReference,
-   responderReference: s.authorization.memberPractitionerRoleReference,
+   responderReference: s.authorization.memberPractitionerRoleReference, sector: DataspaceSectors.HealthCare,
   })
   return checkCoverage
  }
@@ -437,4 +437,87 @@ test('queries coverage over HTTP only for a currently assigned human triage task
  assert.equal(s.state.mutations.length, 1)
  assert.equal(s.state.mutations[0].body.data[0].request.ifMatch, 'W/"8"')
  assert.equal(requests.length, 5)
+})
+
+test('checks the enrolled animal and responsible-person authority before and after a veterinary payer lookup', async t => {
+ const s = await fixture('phone', HealthcareActorRoles.Veterinarian, DataspaceSectors.AnimalCare)
+ const client = new (need())(s.options)
+ const task = s.task.meta.claims
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ task[T.Status] = 'accepted'
+ const taskReference = 'Task/' + s.task.id
+ const subjectReference = task[T.For]
+ const payerPatientReference = 'Patient/insured-animal'
+ const insurerReference = 'Organization/pet-insurer'
+ const coverageReference = 'Coverage/synthetic-pet-plan'
+ const purpose = 'benefits'
+ const service = 'http://snomed.info/sct|390906007'
+ const calls = []
+ let responsiblePersonAuthorized = true
+ let mode = 'answer'
+ const server = createServer(async (request, reply) => {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  const submitted = JSON.parse(Buffer.concat(chunks))
+  calls.push(submitted)
+  if (mode === 'offline') return reply.writeHead(503).end()
+  if (mode === 'revoke') responsiblePersonAuthorized = false
+  return reply.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify(
+   coverageEligibilityResponseFlatToFhir({
+    [A.Status]: 'active', [A.Purpose]: purpose, [A.Patient]: payerPatientReference, [A.Insurer]: insurerReference,
+    [A.Created]: clock.toISOString(), [A.Request]: 'CoverageEligibilityRequest/' + submitted.id, [A.Outcome]: 'complete',
+    [A.Coverage]: coverageReference, [A.ProductOrService]: service, [A.Inforce]: 'true',
+   }),
+  ))
+ })
+ server.listen(0, '127.0.0.1')
+ await once(server, 'listening')
+ t.after(() => {server.closeAllConnections(); server.close()})
+ const payer = api.createPayerCoverageEligibilityClient({
+  endpoint: 'http://127.0.0.1:' + server.address().port + '/eligibility',
+  insurerReference, allowLoopbackHttp: true,
+ })
+ const coverage = {subjectReference, payer, bearerToken: 'fixture-pet-payer',
+  claims: {[Q.Status]: 'active', [Q.Purpose]: purpose, [Q.Patient]: payerPatientReference,
+   [Q.Insurer]: insurerReference, [Q.Created]: clock.toISOString(), [Q.Coverage]: coverageReference, [Q.ProductOrService]: service},
+  async isCurrent() {return true}}
+ const animalAuthority = {animalSubjectReference: subjectReference, payerPatientReference,
+  async isResponsiblePersonAuthorizationCurrent(scope) {
+   assert.equal(scope.taskReference, taskReference)
+   assert.equal(scope.subjectReference, subjectReference)
+   assert.equal(scope.payerPatientReference, payerPatientReference)
+   assert.equal(scope.coverageReference, coverageReference)
+   assert.equal(scope.insurerReference, insurerReference)
+   assert.equal(scope.productOrService, service)
+   return responsiblePersonAuthorized
+  }}
+ const query = selected => client.queryEmergencyCoverageEligibility(s.input, {taskReference}, async binding => {
+  assert.equal(binding.sector, DataspaceSectors.AnimalCare)
+  assert.equal(binding.subjectReference, subjectReference)
+  return selected
+ })
+ await assert.rejects(() => query(coverage), /coverage_animal_binding_required/)
+ await assert.rejects(() => query({...coverage, animalAuthority: {...animalAuthority, animalSubjectReference: 'Patient/another-animal'}}),
+  /coverage_animal_binding_invalid/)
+ await assert.rejects(() => query({...coverage, animalAuthority: {...animalAuthority, payerPatientReference: 'Patient/policyholder'}}),
+  /coverage_animal_binding_invalid/)
+ responsiblePersonAuthorized = false
+ await assert.rejects(() => query({...coverage, animalAuthority}), /coverage_responsible_person_authorization_revoked/)
+ assert.equal(calls.length, 0)
+
+ responsiblePersonAuthorized = true
+ const result = await query({...coverage, animalAuthority})
+ assert.equal(result.status, 'answered')
+ assert.equal(result.claims[A.Inforce], 'true')
+ assert.equal(calls[0].patient.reference, payerPatientReference)
+ mode = 'revoke'
+ await assert.rejects(() => query({...coverage, animalAuthority}), /coverage_responsible_person_authorization_revoked/)
+ assert.equal(calls.length, 2)
+
+ responsiblePersonAuthorized = true
+ mode = 'offline'
+ assert.deepEqual(await query({...coverage, animalAuthority}), {status: 'unavailable'})
+ const started = await client.transitionEmergencyTriageTask(s.input, {taskReference, action: 'start'})
+ assert.equal(started.entry.claims[T.Status], 'in-progress')
+ assert.equal(s.state.mutations.length, 1)
 })

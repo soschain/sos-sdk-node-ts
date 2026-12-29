@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow scoped veterinary emergency eligibility queries for the exact insured animal. Recheck current responsible-person authorization before and after querying the enrolled payer.
+
 - Read final FHIR ClaimResponse adjudication from an enrolled payer under current billing authority, with exact response, claim, patient, payer and optional version correlation. Support an optional independent benefit projection on correlated eligibility answers.
 
 - Admit an emergency payer eligibility inquiry through the assigned human triage task and current clinical custody. Recheck the exact task and separate coverage-disclosure authority before sending and after receiving an answer. Keep care transitions independent.
