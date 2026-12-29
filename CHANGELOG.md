@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.2 - 2026-12-29
+
 - Dispatch the authenticated sandbox licence invoice, UBL representation and Checkout receipt to an enrolled buyer through the existing signed invoice delivery service.
 
 - Hand off the host-issued sandbox licence invoice collection after authenticated checkout confirmation. Bind the exact accepted Offer, buyer, issuer and invoice before returning the source collection for delivery.
