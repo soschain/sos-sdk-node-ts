@@ -158,6 +158,16 @@ export checks the clinical Invoice issuer against that reference. PDF access
 continues to bind to the commercial issuer and signed version. The request
 pins the complete selection, including the mapping, until readback finishes.
 
+An indexed portal authority can opt in to registered encrypted verification
+with `resolveInvoiceCommunication(cookie, selection)`. The configured
+authority resolves transport for the current session and the exact already
+authorized PDF selection. The SOS SDK checks that selection again before
+passing the adapter to the shared Antifraud PDF BFF. Its installed
+Antifraud Node SDK must support `prepareIndexedInvoiceVerification`.
+The same protected PDF read is required before exporting the unsigned
+FHIR R4 or R5 collection. Disclosed access retains its independently
+governed grant path.
+
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
 [HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
 [HL7 Benefit Type Codes](https://terminology.hl7.org/7.4.0/en/CodeSystem-benefit-type.html)
