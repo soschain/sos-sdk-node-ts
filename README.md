@@ -546,6 +546,13 @@ response. A failed balance projection preserves the answered eligibility
 with unavailable benefits. The emergency operation continues to recheck its
 authorization before returning either result.
 
+Veterinary emergency eligibility uses the current animal-care assignee and
+an enrolled payer reference for the exact animal. The product resolver
+provides a separate current authorization check for the responsible person
+and the chosen coverage, service and recipient. The SDK checks it before
+transmitting the request and again before returning a result. Payer
+availability remains independent of starting triage.
+
 The local payer exercise used an HTTP fixture and the shared FHIR
 projections before calling the protected Antifraud settlement manager.
 An unavailable payer produced no benefit or adjudication result.
