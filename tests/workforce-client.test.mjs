@@ -198,7 +198,8 @@ for(const {contact,selectedRole} of [{contact:phone,selectedRole:role},{contact:
   assert.equal(result.activationCode,'synthetic-activation-code')
   assert.equal(messages.length,4)
   assert.match(messages[0].path,/\/entity\/org.schema\/Employee\/_batch$/u)
-  assert.match(messages[2].path,/\/identity\/openid\/License\/_issue$/u)
+  assert.equal(messages[2].path,`/host/cds-${ctx.jurisdiction}/v1/${ctx.sector}/${ctx.tenantId}/identity/auth/_issue`)
+  assert.equal(messages[3].path,`/host/cds-${ctx.jurisdiction}/v1/${ctx.sector}/${ctx.tenantId}/identity/auth/_issue-response`)
  })
 })
 
@@ -252,7 +253,7 @@ for(const {includeActorSigning,loopback,omitManagementToken=false,registrationMa
   messages.push({path:req.url,message,authorization:req.headers.authorization})
   assert.equal(req.url.includes('/Employee/'),false)
   assert.equal(Object.hasOwn(message,'client_id'),false)
-  if(req.url.includes('/Token/')){
+  if(/\/identity\/auth\/_exchange(?:-response)?$/u.test(req.url)){
    assert.equal(req.headers.authorization,'Bearer synthetic-verified-recipient-token')
    if(req.url.endsWith('-response'))reply(res,{iss:providerDid,aud:message.iss,thid:message.thid,
     body:{initial_access_token:'synthetic-initial-access-token',token_type:'Bearer',expires_in:60,scope:'dcr:register'}})

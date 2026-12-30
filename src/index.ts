@@ -2,6 +2,11 @@
 export * from './emergency-dispatch.js';
 export * from './linked-device-heart-rate.js';
 export { LinkedDeviceObservationSource } from './linked-device-observation.js';
+export * from './registered-device-observation-publisher.js';
+export * from './individual-communication-client.js';
+export * from './registered-subject-party-client.js';
+export * from './organization-care-batch-writer.js';
+export * from './organization-appointment-fulfilment-reader.js';
 export * from './prompt-audio-runtime.js';
 export * from './secure-message-crypto.js';
 export * from './confidential-channel-cache.js';
@@ -78,3 +83,5 @@ export * from './payer-pas-inquiry.js'
 export * from './authorized-calendar-delivery.js'
 export * from './payer-coverage-requirements.js'
 export * from './payer-dtr-questionnaire-package.js'
+export * from './registered-individual-appointment.js'
+export * from './imported-appointment-client.js'

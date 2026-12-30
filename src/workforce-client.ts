@@ -17,7 +17,8 @@ import type {EmployeeActivationGrant} from 'sos-data-utils-ts/employee-routing'
 import {employeeActivationGrantMatchesContact} from './employee-activation-grant.js'
 import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter,gatewayResponseEntries,type VerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
 import type {ServerProfileKeyDescriptor} from './server-profile-custody-keys.js'
-import {IdentityAuthRequestFields} from 'sos-data-utils-ts/identity-auth-wire-contract'
+import {IdentityAuthActions,IdentityAuthRequestFields} from 'sos-data-utils-ts/identity-auth-wire-contract'
+import {buildTenantIdentityAuthPath} from './tenant-identity-auth-route.js'
 import type {OrganizationPurgeReceipt} from 'sos-data-utils-ts/organization-lifecycle-contract'
 import type {OrganizationWorkflowFlatEntry} from 'sos-data-utils-ts/organization-workflow-access'
 import {buildResearchStudyReviewTeamGroupSearch} from 'sos-data-utils-ts/research-review-team-identity'
@@ -686,7 +687,7 @@ export class WorkforceClient{
  async revokeDevice(input:Readonly<{licenseId:string;clientId:string}>,pollOptions?:PollOptions){
   const identity=this.controller(),licenseId=requireText(input.licenseId,'workforce_license_selector_required'),clientId=requireText(input.clientId,'workforce_device_selector_required')
   if([licenseId,clientId].some(value=>value==='*'||/[\s/?#*]/u.test(value)))throw new TypeError('workforce_device_selector_invalid')
-  const result=await this.transport.exchange(this.prefix+'/identity/openid/Device/_revoke',this.administrationMessage({
+  const result=await this.transport.exchange(buildTenantIdentityAuthPath(identity.ctx,IdentityAuthActions.Revoke),this.administrationMessage({
    [IdentityAuthRequestFields.LicenseId]:licenseId,[IdentityAuthRequestFields.ClientId]:clientId,
   },'workforce-device-revoke-'+randomUUID()),identity.dcrResponseIssuer,pollOptions)
   const resource=confirmedTarget(result.poll.body,clientId,'workforce_device_receipt_binding_invalid')
@@ -774,6 +775,7 @@ export class WorkforceClient{
  }
  async provisionEmployee(input:Readonly<{operationId:string;contact:ActorContactInput;role:string}>,pollOptions?:PollOptions){
   if(this.options.transportProfile!=='registered-didcomm-encrypted')throw new Error('workforce_registered_controller_transport_required')
+  const identity=this.controller()
   const operationId=requireText(input.operationId,'workforce_operation_id_required')
   if(!normalizeUuid(operationId))throw new TypeError('workforce_operation_uuid_required')
   const contact=canonicalContact(input.contact),role=requireText(input.role,'workforce_role_required')
@@ -795,7 +797,7 @@ export class WorkforceClient{
   const employeeResourceId=text(resource?.id)
   if(created.length!==1||!row||!normalizeUuid(employeeResourceId)||!sameContact(row,contact)||returnedClaims?.[Person.HasOccupation]!==role
    ||!(returnedClaims?.[Person.Identifier]===employeeDid||String(returnedClaims?.[Person.SameAs]??'').split(',').map(value=>value.trim()).includes(employeeDid)))throw new Error('workforce_employee_receipt_binding_invalid')
-  const license=await this.transport.exchange(`${this.prefix}/identity/openid/License/_issue`,this.message({resourceType:'Bundle',type:'batch',data:[{
+  const license=await this.transport.exchange(buildTenantIdentityAuthPath(identity.ctx,IdentityAuthActions.Issue),this.message({resourceType:'Bundle',type:'batch',data:[{
    type:'License-issue-request-v1.0',request:{method:'POST'},meta:{subjectId:employeeResourceId,subjectDid:employeeDid},resource:{resourceType:'License',meta:{claims:{
     ...contactClaims(contact),[Person.HasOccupation]:role,[Product.Category]:'professional',[Product.AdditionalType]:'web',
    }}},

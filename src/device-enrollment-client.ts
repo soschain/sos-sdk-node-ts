@@ -1,4 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
+import {IdentityAuthActions} from 'sos-data-utils-ts/identity-auth-wire-contract'
+import {buildTenantIdentityAuthPath} from './tenant-identity-auth-route.js'
 import {buildStableActorIdentifier,normalizeActorContact,type ActorContactInput} from 'antifraud-data-utils-ts/organization-identity'
 import type {AppInfo,PollOptions,RouteContext,SubmitAndPollResult} from 'sos-data-utils-ts/gateway-transport-contract'
 import {RegisteredGatewayTransport,gatewayResponseEntries,type VerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
@@ -113,7 +115,6 @@ export class DeviceEnrollmentSubmitError extends Error{
 export class DeviceEnrollmentClient{
  private readonly options:DeviceEnrollmentClientOptions
  private readonly transport:RegisteredGatewayTransport
- private readonly prefix:string
  private readonly errorPrefix:string
  constructor(options:DeviceEnrollmentClientOptions){
   const prefix=options.errorPrefix??'device_enrollment'
@@ -127,7 +128,6 @@ export class DeviceEnrollmentClient{
   const contact:ActorContactInput={contactKind:expected.contact.contactKind,contact:normalizeActorContact(expected.contact)}
   this.options=Object.freeze({...options,ctx:Object.freeze({...options.ctx}),expectedProfile:Object.freeze({...expected,contact:Object.freeze(contact)}),secureTransportAdapter:Object.freeze({...options.secureTransportAdapter})})
   this.errorPrefix=prefix
-  this.prefix='/'+encodeURIComponent(tenantId)+'/cds-'+encodeURIComponent(jurisdiction)+'/v1/'+encodeURIComponent(sector)
   this.transport=new RegisteredGatewayTransport({...this.options,baseUrl:url.href.replace(/\/+$/u,''),errorPrefix:prefix,submitError:(status,body)=>new DeviceEnrollmentSubmitError(status,body,prefix)})
  }
  private message(body:unknown,thread:string,type='application/didcomm-plain+json',jti:string=randomUUID()):Row{
@@ -164,13 +164,14 @@ export class DeviceEnrollmentClient{
    tokenOperation:{jti:randomUUID(),thid:'device-token-'+randomUUID()},registrationOperation:{jti:randomUUID(),thid:'device-dcr-'+randomUUID()}})
   const tokenMessage=this.message({grant_type:'urn:ietf:params:oauth:grant-type:token-exchange',subject_token:activationCode,client_instance_id:clientInstanceId},
    state?.tokenOperation.thid??'device-token-'+randomUUID(),'application/didcomm-plain+json',state?.tokenOperation.jti)
+  const tokenPath=buildTenantIdentityAuthPath(this.options.ctx,IdentityAuthActions.Exchange)
   const resumePoll=async(path:string,message:Row,issuer:string,bearerToken?:string):Promise<DeviceEnrollmentOperationResult>=>{
    try{return {poll:await this.transport.poll(path,message,issuer,pollOptions,bearerToken)}}
    catch{throw new DeviceEnrollmentRecoveryRequiredError(prefix)}
   }
   const token:DeviceEnrollmentOperationResult=state?.tokenResult??(resumed
-   ?await resumePoll(this.prefix+'/identity/openid/Token/_exchange',tokenMessage,this.options.providerDid)
-   :await this.transport.exchange(this.prefix+'/identity/openid/Token/_exchange',tokenMessage,this.options.providerDid,pollOptions))
+   ?await resumePoll(tokenPath,tokenMessage,this.options.providerDid)
+   :await this.transport.exchange(tokenPath,tokenMessage,this.options.providerDid,pollOptions))
   const tokenBody=record(record(token.poll.body)?.body),initialAccessToken=text(tokenBody?.initial_access_token)
   if(!initialAccessToken||tokenBody?.token_type!=='Bearer'||tokenBody.scope!=='dcr:register'||!Number.isFinite(tokenBody.expires_in)||Number(tokenBody.expires_in)<=0)throw new Error(prefix+'_initial_access_token_invalid')
   if(state?.phase==='token-pending')await save({...state,phase:'token-complete',tokenResult:token})
@@ -178,13 +179,14 @@ export class DeviceEnrollmentClient{
    code:activationCode,redirect_uris:redirectUris,jwks:{keys:publicJwks},application_type:'web',token_endpoint_auth_method:'private_key_jwt',
    actor_did:this.options.expectedProfile.actorDid,profile_did:this.options.expectedProfile.profileDid,ext_device_info:{device_id:clientInstanceId},
   },state?.registrationOperation.thid??'device-dcr-'+randomUUID(),'openid-dcr-request',state?.registrationOperation.jti)
+  const registrationPath=buildTenantIdentityAuthPath(this.options.ctx,IdentityAuthActions.Dcr)
   const registrationPending=state?.phase==='registration-pending'
   let registration:DeviceEnrollmentOperationResult
   if(state?.registrationResult)registration=state.registrationResult
-  else if(registrationPending)registration=await resumePoll(this.prefix+'/identity/openid/Device/_dcr',registrationMessage,this.options.dcrResponseIssuer,initialAccessToken)
+  else if(registrationPending)registration=await resumePoll(registrationPath,registrationMessage,this.options.dcrResponseIssuer,initialAccessToken)
   else{
    if(state)await save({...state,phase:'registration-pending'})
-   registration=await this.transport.exchange(this.prefix+'/identity/openid/Device/_dcr',registrationMessage,this.options.dcrResponseIssuer,pollOptions,initialAccessToken)
+   registration=await this.transport.exchange(registrationPath,registrationMessage,this.options.dcrResponseIssuer,pollOptions,initialAccessToken)
   }
   const rows=gatewayResponseEntries(registration.poll.body),devices=rows.filter(row=>record(row.resource)?.resourceType==='Device'&&['200','201'].includes(String(record(row.response)?.status)))
   const device=record(devices[0]?.resource),clientId=text(device?.client_id)

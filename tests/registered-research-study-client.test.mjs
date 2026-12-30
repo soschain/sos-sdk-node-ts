@@ -1,8 +1,9 @@
-// Flow contract: registered employee custody signs a scope-pinned SMART request and accepts only the verified grant for that employee, device and target.
+// Flow contract: registered employee custody signs a scope-pinned SMART request for the exact employee, installation and target. An incident reader uses the resulting isolated grant for a body-free shared Observation GET and preserves the provider source, denial and no-data outcomes.
 import assert from 'node:assert/strict'
 import {createPublicKey,generateKeyPairSync,randomBytes,sign,verify} from 'node:crypto'
 import test from 'node:test'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
+import {INCIDENT_DEVICE_CAPTURE_EXAMPLE} from 'sos-data-utils-ts/gateway-resource-flow-examples'
 import {SOSCHAIN_PERSONAL_DEMO_HOUSEHOLD} from 'sos-data-utils-ts/portal-demo-fixtures'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {HealthcareCoreSections} from 'sos-data-utils-ts/healthcare-sections'
@@ -56,16 +57,20 @@ test('signs a registered employee presentation and rejects a token for another s
  const incidentId='synthetic-incident'
  const incidentScope=buildScopeSmartCompositionAccess({subjectDid,sections:[HealthcareCoreSections.VitalSigns.attributeValue],accessVerb:'r'})
  const incidentReads=[]
+ const incidentFeed={sourceId:'regional-vault',resource:INCIDENT_DEVICE_CAPTURE_EXAMPLE.resource}
+ let incidentResponse=new Response(null,{status:204})
  const options={
   baseUrl:'https://example.invalid',ctx,actorDid,clientId,providerDid,role:HealthcareActorRoles.Dentist,bearerToken:'verified-oidc-token',
   signClientAssertion:memberCustody.signClientAssertion,signIdentityPresentationJws:memberCustody.signIdentityPresentationJws,
   secureTransportAdapter,
   smartTokenVerification:{algorithm:'ES384',resolveSigningJwk:async did=>{assert.equal(did,providerDid);return signingJwk}},now:()=>new Date(now*1000),
   fetchImpl:async (url,init)=>{
-   const path=new URL(url).pathname
-   if(path.endsWith('/Observation/_incident-latest')){
-    incidentReads.push({path,authorization:new Headers(init.headers).get('authorization'),body:JSON.parse(init.body)})
-    return new Response(null,{status:204})
+   const route=new URL(url),path=route.pathname
+   if(path.endsWith('/Observation/_incident-latest')||path.endsWith('/Observation/_patient-device')){
+    const headers=new Headers(init.headers)
+    incidentReads.push({path,query:[...route.searchParams],authorization:headers.get('authorization'),
+     contentType:headers.get('content-type'),method:init.method,body:init.body,redirect:init.redirect,cache:init.cache,signal:init.signal})
+    return incidentResponse
    }
    const message=(await gateway.unpackWithContext(new URLSearchParams(init.body).get('request'),{context:gatewayContext})).content
    if(path.includes('/_search')){
@@ -136,15 +141,30 @@ test('signs a registered employee presentation and rejects a token for another s
  assert.deepEqual(directoryRequests[1].body.data[0].resource.meta.claims,{'ResearchStudy.party':[party]})
 
  const responder=new sdk.RegisteredResearchStudyClient({...options,ctx:incidentContext})
- assert.equal(await responder.readIncidentHeartRate({subjectDid,incidentId}),undefined)
+ const {signal}=new AbortController()
+ assert.equal(await responder.readIncidentHeartRate({subjectDid,incidentId},signal),undefined)
  assert.equal(packets.at(-1).body.scope,incidentScope)
  assert.equal(packets.at(-1).body.purpose,HealthcareConsentPurposes.Treatment)
  assert.equal(incidentReads.length,1)
  assert.match(incidentReads[0].authorization,/^Bearer [^\s]+$/u)
- assert.deepEqual(incidentReads[0].body,{subjectDid,incidentId})
+ assert.notEqual(incidentReads[0].authorization,'Bearer verified-oidc-token')
+ assert.equal(incidentReads[0].path,`/${incidentContext.tenantId}/cds-${incidentContext.jurisdiction}/v1/health-care/individual/org.hl7.fhir.api/Observation/_patient-device`)
+ assert.deepEqual(Object.fromEntries(incidentReads[0].query),{subjectDid,incidentId})
+ assert.equal(incidentReads[0].query.length,2)
+ assert.equal(incidentReads[0].method,'GET')
+ assert.equal(incidentReads[0].body,undefined)
+ assert.equal(incidentReads[0].contentType,null)
+ assert.equal(incidentReads[0].redirect,'error')
+ assert.equal(incidentReads[0].cache,'no-store')
+ assert.equal(incidentReads[0].signal,signal)
+ incidentResponse=Response.json(incidentFeed)
+ assert.deepEqual(await responder.readIncidentHeartRate({subjectDid,incidentId}),incidentFeed)
+ incidentResponse=new Response(null,{status:403})
+ await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),{status:403})
+ assert.equal(incidentReads.length,3,'A rejected canonical read must not fall back.')
  permitIncidentToken=false
  await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),/registered_incident_device_grant_invalid/u)
- assert.equal(incidentReads.length,1)
+ assert.equal(incidentReads.length,3,'An unverified grant must never reach the observation route.')
 
  permitIncidentToken=true
  const cardGrant=await responder.requestClinicalPatientDeviceAccess(cardDid,'list')
