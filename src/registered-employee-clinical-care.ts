@@ -18,6 +18,7 @@ import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
 import type {createPayerCoverageEligibilityClient} from './payer-coverage-eligibility.js'
 import type {createPayerPriorAuthorizationInquiryClient} from './payer-pas-inquiry.js'
 import type {createPayerCoverageRequirementsClient} from './payer-coverage-requirements.js'
+import type {createPayerDtrQuestionnairePackageClient} from './payer-dtr-questionnaire-package.js'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
@@ -112,6 +113,13 @@ type CoverageRequirementsDiscovery = Parameters<PayerCoverageRequirementsClient[
 export type RegisteredEmergencyCoverageRequirementsResolver = HumanPayerResolver<HumanPayerAuthority & Readonly<{
  payer: PayerCoverageRequirementsClient
  discovery: Omit<CoverageRequirementsDiscovery, 'isCurrent'>
+}>>
+
+type PayerDtrClient = ReturnType<typeof createPayerDtrQuestionnairePackageClient>
+type CoverageRequirementsAuthority = NonNullable<Awaited<ReturnType<RegisteredEmergencyCoverageRequirementsResolver>>>
+/** Enrolled payer integration for the same Task, order and Coverage used by CRD. */
+export type RegisteredEmergencyDocumentationResolver = HumanPayerResolver<CoverageRequirementsAuthority & Readonly<{
+ documentation: Readonly<{payer: PayerDtrClient; bearerToken: string}>
 }>>
 
 export class RegisteredEmployeeClinicalCareDeniedError extends Error{
@@ -250,7 +258,7 @@ export class RegisteredEmployeeClinicalCareClient{
  async #openAssignedPayerTask(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
-  operation: 'coverage' | 'prior_authorization' | 'coverage_requirements',
+  operation: 'coverage' | 'prior_authorization' | 'coverage_requirements' | 'documentation',
  ) {
   const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
   const opened = await this.#open(input)
@@ -352,10 +360,35 @@ export class RegisteredEmployeeClinicalCareClient{
   return result
  }
 
+ /** Retrieves initially requested clinical forms for the authorized Task. Keep the package on the server. */
+ async retrieveEmergencyDocumentationPackages(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: Readonly<{taskReference: string}>,
+  resolveDocumentation: RegisteredEmergencyDocumentationResolver,
+ ): Promise<Awaited<ReturnType<PayerDtrClient['retrieve']>> | Readonly<{status: 'not-requested'}>> {
+  const current = await this.#openHumanPayerAuthority(input, command, 'documentation', resolveDocumentation)
+  if (!current) return {status: 'unavailable'}
+  const {selected, requireCurrent} = current
+  const discovery = structuredClone(selected.discovery)
+  const {payer, bearerToken} = selected.documentation
+  await requireCurrent()
+  const requirements = await selected.payer.discover({...discovery, isCurrent: requireCurrent})
+  await requireCurrent()
+  if (requirements.status !== 'matched') return {status: 'unavailable'}
+  if (requirements.documentation !== 'clinical') return {status: 'not-requested'}
+  const result = await payer.retrieve({
+   order: discovery.order, coverage: discovery.coverage, bearerToken,
+   selection: {...discovery.selection, assertionId: requirements.assertionId},
+   isCurrent: requireCurrent,
+  })
+  await requireCurrent()
+  return result
+ }
+
  async #openHumanPayerAuthority<T extends HumanPayerAuthority>(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
-  operation: 'prior_authorization' | 'coverage_requirements',
+  operation: 'prior_authorization' | 'coverage_requirements' | 'documentation',
   resolve: HumanPayerResolver<T>,
  ) {
   const {opened, row, binding} = await this.#openAssignedPayerTask(input, command, operation)

@@ -575,6 +575,16 @@ and refuses redirects. An outage, a mismatched response, an error outcome or a
 withdrawn grant yields an unavailable result. The adapter preserves clinical
 care independence and supplies no claim adjudication or payment decision.
 
+Registered clinical hosts can use `retrieveEmergencyDocumentationPackages`
+on the clinical care client to chain CRD and DTR for the current assignee of
+an active human emergency Task. The command accepts only the Task reference.
+The trusted resolver supplies both enrolled payer clients and current clinical
+authority. The SDK takes the context from the matching CRD response and
+dispatches DTR only when CRD explicitly requests clinical documentation.
+The `not-requested` result means that this initial clinical profile did not
+dispatch a DTR request. Task assignment and disclosure are checked again
+before the server receives a package.
+
 The local HTTP fixture covers exact POST content, mismatched patient,
 order and coverage, malformed packages, redirects, outages and revocation. A clinical renderer,
 dependency execution, work-in-progress resume, completed response submission
