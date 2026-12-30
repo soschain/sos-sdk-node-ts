@@ -9,6 +9,7 @@ import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gat
 import type { PollOptions, RouteContext, SubmitAndPollResult } from 'sos-data-utils-ts/gateway-transport-contract'
 import {
   buildIncidentWearableCommandBundle,
+  type IncidentWearableObservationInput,
   type IncidentWearableStartCommand,
   type IncidentWearableStopCommand,
 } from 'sos-data-utils-ts/incident-device-observation'
@@ -146,7 +147,7 @@ export function createIndividualCommunicationClient(options: Options) {
     return (await transport.poll(path, message, providerDid ?? '', { intervalMs: 250, timeoutMs: 30_000 })).body
   }
 
-  async function executeWearableCommand(input: Parameters<typeof buildIncidentWearableCommandBundle>[0], kind: 'link' | 'sharing'): Promise<void> {
+  async function executeWearableCommand(input: Parameters<typeof buildIncidentWearableCommandBundle>[0], kind: 'link' | 'sharing' | 'record'): Promise<void> {
     if (!adapter) throw new TypeError(`${prefix}_wearable_${kind}_requires_registered_transport`)
     const envelope = record(await execute('_batch', buildIncidentWearableCommandBundle(input)))
     const entries = record(envelope?.body)?.data
@@ -168,6 +169,16 @@ export function createIndividualCommunicationClient(options: Options) {
       command: IncidentWearableStartCommand | IncidentWearableStopCommand
     }>): Promise<void> {
       await executeWearableCommand(input, 'sharing')
+    },
+
+    async recordIncidentWearableObservation(input: Readonly<{
+      operationId: string
+      subjectDid: string
+      deviceId: string
+      resource: IncidentWearableObservationInput
+    }>): Promise<void> {
+      const { operationId, subjectDid, deviceId, resource } = input
+      await executeWearableCommand({ operationId, subjectDid, command: { operation: 'record', deviceId, resource } }, 'record')
     },
 
     async searchParticipants({ subjectDid, recipientActorId }: Readonly<{ subjectDid: string; recipientActorId?: string }>) {

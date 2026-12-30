@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record an incident wearable Observation through registered Communication and verify its signed storage receipt.
+
 - Start or stop incident wearable sharing through the registered Communication client and accept only the exact signed terminal receipt.
 
 - Link an incident wearable through registered Individual Communication and require the stored operation's exact signed receipt.

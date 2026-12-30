@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { CommunicationCategoryCodes, CommunicationClaim } from 'fhir-data-utils-ts'
 import { buildCommunicationParticipantSearchParameters } from 'fhir-data-utils-ts/communication-participant-search'
 import { REPOSITORY_SAFE_EXAMPLES as example } from 'sos-data-utils-ts/repository-privacy'
+import { INCIDENT_DEVICE_CAPTURE_EXAMPLE } from 'sos-data-utils-ts/gateway-resource-flow-examples'
 import { createIndividualCommunicationClient, IndividualCommunicationExchangeError } from '../dist/individual-communication-client.js'
 
 const providerDid = example.subjectCardProviders.humanIndexDid
@@ -140,6 +141,24 @@ test('distinguishes an unavailable HTTP search from a denied operation and rejec
   assert.throws(() => createIndividualCommunicationClient({
     baseUrl: 'http://127.0.0.1:3300', route, actorDid, bearerToken, profile: { kind: 'registered' },
   }), /communication_.*invalid/u)
+})
+
+test('records the exact incident Observation through signed Communication and preserves withdrawal denial', async () => {
+  const { deviceId, resource } = INCIDENT_DEVICE_CAPTURE_EXAMPLE
+  const input = { subjectDid, operationId: example.resourceUuid, deviceId, resource }
+  const receipt = { id: input.operationId, response: { status: '200' } }
+  const { client, calls, messages } = clientWithResponse([receipt])
+  await client.recordIncidentWearableObservation(input)
+  const claims = messages[0].body.data[0].resource.meta.claims
+  assert.equal(claims[CommunicationClaim.Subject], subjectDid)
+  assert.equal(claims[CommunicationClaim.Identifier], input.operationId)
+  const payload = Buffer.from(claims[CommunicationClaim.ContentAttachmentData], 'base64').toString('utf8')
+  assert.deepEqual(JSON.parse(payload), { operation: 'record', deviceId, resource })
+  assert.deepEqual(calls.map(({ url }) => url.pathname.split('/').slice(-2).join('/')),
+    ['Communication/_batch', 'Communication/_batch-response'])
+  await assert.rejects(clientWithResponse([]).client.recordIncidentWearableObservation(input), /wearable_record_receipt_invalid/u)
+  await assert.rejects(clientWithResponse([{ response: { status: '403' } }]).client.recordIncidentWearableObservation(input),
+    error => error instanceof IndividualCommunicationExchangeError && error.status === 403 && error.source === 'operation')
 })
 
 test('rejects unsafe route segments before opening the transport', () => {
