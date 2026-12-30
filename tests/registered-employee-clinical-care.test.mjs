@@ -536,7 +536,7 @@ test('binds a manual PAS lookup to the assigned human Task and starts care durin
  assert.equal(payerRequests.length, 4)
 })
 
-test('checks coverage requirements for the assigned human Task and permits care during a CRD outage', async t => {
+test('checks coverage requirements for the assigned human Task and retrieves authorized DTR packages without blocking care', async t => {
  const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
  const {command} = callbackFixture(s)
  const client = new (need())(s.options)
@@ -544,6 +544,16 @@ test('checks coverage requirements for the assigned human Task and permits care 
  const payerRequests = []
  let permission = true
  let mode = 'answer'
+ const profile = 'http://hl7.org/fhir/us/davinci-dtr/StructureDefinition/'
+ const packageUrl = 'https://payer.example.test/forms/emergency'
+ const packageBundle = {resourceType: 'Bundle', type: 'collection', entry: [
+  {resource: {resourceType: 'Questionnaire', url: packageUrl, version: '1', status: 'active'}},
+  {resource: {resourceType: 'QuestionnaireResponse', status: 'in-progress', questionnaire: packageUrl + '|1',
+   subject: {reference: 'Patient/ehr-member'}, extension: [
+    {url: profile + 'qr-context', valueReference: {reference: 'ServiceRequest/draft'}},
+    {url: profile + 'qr-coverage', valueReference: {reference: 'Coverage/primary'}},
+   ]}},
+ ]}
  const server = createServer(async (request, response) => {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)
@@ -552,6 +562,13 @@ test('checks coverage requirements for the assigned human Task and permits care 
   if (mode === 'offline') return response.writeHead(503).end()
   if (mode === 'revoked') permission = false
   if (mode === 'reassigned') task[T.Owner] = groupReference
+  if (request.url === '/fhir/Questionnaire/$questionnaire-package') {
+   if (mode === 'dtr-revoked') permission = false
+   if (mode === 'dtr-reassigned') task[T.Owner] = groupReference
+   return response.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify({
+    resourceType: 'Parameters', parameter: [{name: 'packagebundle', resource: packageBundle}],
+   }))
+  }
   const order = body.context.draftOrders.entry[0].resource
   const resource = {...order, extension: [{
    url: 'http://hl7.org/fhir/us/davinci-crd/StructureDefinition/ext-coverage-information',
@@ -559,7 +576,7 @@ test('checks coverage requirements for the assigned human Task and permits care 
     {url: 'coverage', valueReference: {reference: 'Coverage/primary'}},
     {url: 'covered', valueCode: 'covered'},
     {url: 'pa-needed', valueCode: 'auth-needed'},
-    {url: 'doc-needed', valueCode: 'clinical'},
+    {url: 'doc-needed', valueCode: mode === 'conditional' ? 'conditional' : 'clinical'},
     {url: 'date', valueDate: '2026-01-01'},
     {url: 'coverage-assertion-id', valueString: 'synthetic-assertion'},
    ],
@@ -617,13 +634,46 @@ test('checks coverage requirements for the assigned human Task and permits care 
  permission = true
  await assert.rejects(() => query(), /coverage_requirements_task_changed/)
  task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ const dtrPayer = api.createPayerDtrQuestionnairePackageClient({
+  baseUrl: 'http://127.0.0.1:' + server.address().port + '/fhir',
+  fhirBase: 'https://ehr.example.test/fhir', insurerReference: 'Organization/payer', allowLoopbackHttp: true,
+ })
+ const retrieve = (input = {taskReference: command.taskReference}) =>
+  client.retrieveEmergencyDocumentationPackages(s.input, input, async binding => ({
+   ...await resolve(binding), documentation: {payer: dtrPayer, bearerToken: 'synthetic-dtr-token'},
+  }))
+ task[T.Owner] = groupReference
+ await assert.rejects(async () => retrieve(), /documentation_task_owner_required/)
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
+ await assert.rejects(async () => retrieve({taskReference: command.taskReference, assertionId: 'forged'}), /binding_denied/)
+ mode = 'answer'
+ let requestIndex = payerRequests.length
+ assert.deepEqual(await retrieve(), {status: 'matched', packages: [packageBundle]})
+ assert.equal(payerRequests[requestIndex].path, '/cds-services/emergency-order-sign')
+ assert.deepEqual(payerRequests[requestIndex + 1], {path: '/fhir/Questionnaire/$questionnaire-package', body: {
+  resourceType: 'Parameters', parameter: [
+   {name: 'coverage', resource: discovery.coverage}, {name: 'order', resource: discovery.order},
+   {name: 'context', valueString: 'synthetic-assertion'},
+  ],
+ }})
+ mode = 'conditional'
+ requestIndex = payerRequests.length
+ assert.deepEqual(await retrieve(), {status: 'not-requested'})
+ assert.deepEqual(payerRequests.slice(requestIndex).map(request => request.path), ['/cds-services/emergency-order-sign'])
+ mode = 'dtr-revoked'
+ await assert.rejects(() => retrieve(), /documentation_revoked/)
+ permission = true
+ mode = 'dtr-reassigned'
+ await assert.rejects(() => retrieve(), /documentation_task_changed/)
+ task[T.Owner] = s.authorization.memberPractitionerRoleReference
  mode = 'offline'
+ assert.deepEqual(await retrieve(), {status: 'unavailable'})
  assert.deepEqual(await query(), {status: 'unavailable'})
  assert.deepEqual(s.state.mutations, [])
  const started = await client.transitionEmergencyTriageTask(s.input, {taskReference: command.taskReference, action: 'start'})
  assert.equal(started.entry.claims[T.Status], 'in-progress')
  assert.equal(s.state.mutations.length, 1)
- assert.equal(payerRequests.length, 4)
+ assert.equal(payerRequests.length, 12)
 })
 
 test('checks the enrolled animal and responsible-person authority before and after a veterinary payer lookup', async t => {
