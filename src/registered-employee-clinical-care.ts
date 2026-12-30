@@ -4,7 +4,7 @@ import type {ActorContactInput} from 'antifraud-data-utils-ts/organization-ident
 import type {PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import type {FlatClaimResourceEntry} from 'fhir-data-utils-ts/flat-claim-resource-graph'
 import {CommunicationClaim,CoverageEligibilityRequestClaim,TaskClaim} from 'fhir-data-utils-ts/claims'
-import {CommunicationCategoryCodes,canonicalClinicalSubjectReference} from 'fhir-data-utils-ts'
+import {CommunicationCategoryCodes,EncounterClaim,canonicalClinicalSubjectReference} from 'fhir-data-utils-ts'
 import {buildCommunicationParticipantSearchParameters} from 'fhir-data-utils-ts/communication-participant-search'
 import {buildSubjectCommunicationGroupReference} from 'sos-data-utils-ts/subject-communication-group'
 import {
@@ -24,12 +24,15 @@ import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import type {ServerProfileSealer} from 'sos-sdk-core-ts/profile-sealer'
 import {buildTenantResourceActionPath} from 'sos-sdk-core-ts/gateway-routing'
 import {extractBundleSearchResources,summarizeBundleResponse} from 'sos-sdk-core-ts/gateway-response-reader'
-import {prepareEmergencyResponderCallback,readEmergencyTriageTask,transitionEmergencyTriageTask,type EmergencyTriageAction} from 'sos-sdk-core-ts/care-emergency-alert-orchestration'
+import {orchestrateFulfilledAppointment,prepareEmergencyResponderCallback,readEmergencyTriageTask,transitionEmergencyTriageTask,type EmergencyTriageAction} from 'sos-sdk-core-ts/care-emergency-alert-orchestration'
 import type {TransactionalVaultRepository} from './transactional-vault.js'
 import type {IVaultRepository} from 'sos-sdk-core-ts/vault-repository'
 import {resolveRegisteredEmployeeDraftRequester,RegisteredEmployeeDraftRequesterDeniedError} from './registered-employee-draft-requester.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
+import {createEncounterHandoverGatewayOperations,encounterHandoverUuid} from './encounter-transfer-audience-service.js'
+import {createOrganizationAppointmentFulfilmentReader} from './organization-appointment-fulfilment-reader.js'
+import {createOrganizationCareBatchWriter} from './organization-care-batch-writer.js'
 import {own,text,pick,json,fingerprint,profileFields,sessionFields,StoredProfileStateInvalidError} from './stored-profile-state.js'
 
 type Row=Record<string,unknown>
@@ -133,14 +136,15 @@ function segment(value:unknown):string{const v=text(value,512);if(!/^[A-Za-z0-9]
 const profileSnapshotFields=[...profileFields,'status']
 type Snapshot={profile:Row;session:Row;enrollments:Row[];authorization:Row;responder:string;route:{tenantId:string;jurisdiction:string;sector:string}}
 type IntakeResource = 'ServiceRequest' | 'Task' | 'Communication'
-type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>}
+type OpenedClinicalCare={before:Snapshot;exchange:(action:'_search'|'_batch',body:Row,resourceType?:IntakeResource)=>Promise<unknown>;guard:()=>Promise<void>;handover:ReturnType<typeof createEncounterHandoverGatewayOperations>;
+ fulfilment:ReturnType<typeof createOrganizationAppointmentFulfilmentReader>;careWriter:ReturnType<typeof createOrganizationCareBatchWriter>}
 
 /**
  * Fixed emergency intake, Task triage, payer inquiries and assignee callback publication for a registered employee. Recorded DCR identity is only
  * a custody prerequisite; current local Encounter Consent is separate, and
  * GW remains authoritative for clinical permissions and active licences.
  * No path/resource/action transport escape hatch, controller admission,
- * patient discovery, handover, scheduling, campaigns or RTC issuance exists.
+ * patient discovery, scheduling, campaigns or RTC issuance exists.
  * The HTTP peer may be injected for protocol tests; this is not online GW proof.
  */
 export class RegisteredEmployeeClinicalCareClient{
@@ -222,7 +226,17 @@ export class RegisteredEmployeeClinicalCareClient{
    const path=buildTenantResourceActionPath({...before.route,version:'v1',section,format,resourceType,action})
    const result=await transport.exchange(path,payload,options.gateway.responseIssuer,options.pollOptions);await guard();return result.poll.body
   }
-  return {before,exchange,guard}
+  const submitAndPoll = async (path:string,_pollPath:string,body:Row) => {
+   await guard()
+   const payload = {...body,iss:identity.actorDid,aud:options.gateway.providerDid,client_id:identity.clientId,jti:randomUUID()}
+   const result=await transport.exchange(path,payload,options.gateway.responseIssuer,options.pollOptions)
+   await guard()
+   return result
+  }
+  const handover = createEncounterHandoverGatewayOperations({route:before.route,transport:{submitAndPoll}})
+  const fulfilment = createOrganizationAppointmentFulfilmentReader({route:before.route,submitAndPoll})
+  const careWriter = createOrganizationCareBatchWriter({route:before.route,submitAndPoll})
+  return {before,exchange,guard,handover,fulfilment,careWriter}
   }catch(error){
    if(error instanceof StoredProfileStateInvalidError||error instanceof RegisteredEmployeeDraftRequesterDeniedError)throw denied()
    throw error
@@ -409,6 +423,60 @@ export class RegisteredEmployeeClinicalCareClient{
   return {selected, requireCurrent}
  }
 
+ /** Check current owned Encounter custody before reading the provider's local handover outbox. */
+ async assertEncounterHandoverAccess(input: RegisteredEmployeeClinicalCareInput): Promise<void> {
+  await (await this.#open(input)).guard()
+ }
+ /** Read only the exact active Encounter and preserve its persisted service. */
+ async readEncounterHandoverSource(input: RegisteredEmployeeClinicalCareInput, command: Readonly<{
+  sourceEncounterReference: string; healthcareServiceReference?: string
+ }>) {
+  const raw = fields(command,['sourceEncounterReference','healthcareServiceReference'])
+  const requested = reference(raw.sourceEncounterReference,'Encounter')
+  const expected = raw.healthcareServiceReference === undefined ? undefined : reference(raw.healthcareServiceReference,'HealthcareService')
+  const opened = await this.#open(input)
+  const source = await opened.handover.readActiveSource(requested)
+  const serviceClaim = own(source.meta?.claims)[EncounterClaim.ServiceType]
+  const sourceService = Array.isArray(serviceClaim) && serviceClaim.length === 1 ? serviceClaim[0] : serviceClaim
+  if (typeof sourceService !== 'string' || !/^HealthcareService\/[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/u.test(sourceService)
+   || (expected !== undefined && sourceService !== expected)) throw denied('source_healthcare_service_mismatch',409)
+  await opened.guard()
+  return source
+ }
+ /** Project the server-composed accepted handover through the same active Encounter grant. */
+ async publishAcceptedEncounterHandover(
+  input: RegisteredEmployeeClinicalCareInput, projection: Readonly<Row>, idempotencyKey: string,
+ ): Promise<void> {
+  const opened = await this.#open(input)
+  await opened.handover.projectAccepted(projection,idempotencyKey)
+  await opened.guard()
+ }
+ /** Start one Encounter from the exact imported fulfilled Appointment and the stored service schedule. */
+ async startImportedAppointmentEncounter(input:RegisteredEmployeeClinicalCareInput,appointmentReference:string) {
+  const appointment = reference(appointmentReference,'Appointment')
+  const appointmentId = appointment.slice('Appointment/'.length)
+  const opened = await this.#open(input)
+  const coordinates = await opened.fulfilment.readImportedCoordinates(appointmentId)
+  const existing = await opened.fulfilment.readExistingEncounterReference(appointmentId)
+  if (existing) return { created:false as const,encounterReference:existing }
+  const identifier = encounterHandoverUuid('appointment-encounter',`${String(opened.before.profile.providerDid)}\0${appointment}`)
+  const plan = orchestrateFulfilledAppointment({
+   transition:{...coordinates,idempotencyKey:appointment,appointmentReference:appointment,
+    encounterEntryId:`encounter-${identifier}`,occurredAt:this.#now().toISOString()},
+   encounterIdentifier:`urn:uuid:${identifier}`,
+  })
+  if (!plan.created) throw denied('encounter_plan_required',502)
+  await opened.careWriter.persist([{...plan.encounterEntry,claims:{
+   ...plan.encounterEntry.claims,[EncounterClaim.ServiceType]:coordinates.healthcareServiceReference,
+  }}])
+  const readback=await opened.handover.readActiveSource(plan.encounterReference)
+  const actualService=own(readback.meta?.claims)[EncounterClaim.ServiceType]
+  if ((Array.isArray(actualService)?actualService.join():actualService)!==coordinates.healthcareServiceReference) {
+   throw denied('source_healthcare_service_mismatch',502)
+  }
+  await opened.guard()
+  return {created:true as const,encounterReference:plan.encounterReference}
+ }
  /** Publishes one trusted intake graph under the current responder's scoped clinical custody. */
  async projectEmergencyIntake(input: RegisteredEmployeeClinicalCareInput, entries: readonly FlatClaimResourceEntry[]): Promise<void> {
   const serviceRequest = entries.find(entry => entry.resourceType === 'ServiceRequest')

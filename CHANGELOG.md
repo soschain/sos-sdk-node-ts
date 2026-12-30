@@ -78,6 +78,30 @@
 - Admit an emergency payer eligibility inquiry through the assigned human triage task and current clinical custody. Recheck the exact task and separate coverage-disclosure authority before sending and after receiving an answer. Keep care transitions independent.
 
 - Query a configured payer for FHIR R4 coverage eligibility and correlate completed responses to the exact request. Preserve confirmed inactive coverage separately from an unavailable answer.
+- Read the exact Appointment and its linked Encounter through the opened organization exchange, and share the individual Communication compatibility transport for claims-first controller notices.
+
+- Read and update selected-subject permissions and contacts through the registered actor's verified Gateway transport. Disable or purge one explicitly identified contact and verify the mutation receipt and subject-scoped readback.
+
+- Share the Encounter handover transport and require a verified projection receipt for the accepted transfer before advancing its outbox.
+
+- Under a current registered Encounter grant, start an imported fulfilled appointment's Encounter with the authoritative service from its stored slot and calendar. Require an exact Gateway receipt for the accepted handover Communication.
+
+- Read a selected card's appointment notifications through the verified individual Communication transport and preserve the notification and reminder categories.
+
+- Consolidate existing imported appointment responses and slot operations in a subject-bound SDK client. Use the exact stored Slot period for claims-only appointments that have no end timestamp. Managed reservations continue to use their atomic commands.
+
+- Submit organization care batches through the shared Node writer, retaining per-resource R5 routing and revision preconditions and requiring a matching persistence receipt for each entry.
+
+- Share the registered individual Communication search and publication transport, retaining bound response verification and limiting plaintext fixtures to loopback.
+- Validate canonical research invitation Communications before submitting them through the opened compatibility controller.
+
+- Use the canonical tenant identity actions on the host for token exchange, device registration, licence issuance and revocation. Continue saved enrollment operations by polling the original thread without repeating a submission.
+
+- Read the selected subject's clinical summary through the shared registered Communication transport and verify the provider's document receipt. Keep external EHR launch evidence scoped to EHR requests.
+
+- Publish registered medical-device observations through signed Communication transport and require the verified Gateway receipt.
+
+- Add a registered individual appointments client for verified offer responses, cancellation, replacement availability, rescheduling and attendance. Reuse the protected Gateway transport and validate the exact reservation receipt.
 
 ## 0.11.1 - 2026-12-27
 

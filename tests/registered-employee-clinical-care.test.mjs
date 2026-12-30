@@ -1,4 +1,4 @@
-// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. Human CRD uses the authenticated Task and current draft-order authority. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions and exact Encounter handovers. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. Human CRD uses the authenticated Task and current draft-order authority. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {once} from 'node:events'
@@ -12,8 +12,8 @@ import {CryptographyService} from 'antifraud-data-utils-ts/cryptography'
 import {buildAuthorityDidWeb,buildOrganizationEmployeeDidWeb} from 'antifraud-data-utils-ts/organization-identity'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds as Kind} from 'sos-data-utils-ts/organization-workflow-access'
-import {CommunicationClaim as C,TaskClaim as T, CoverageEligibilityRequestClaim as Q, CoverageEligibilityResponseClaim as A} from 'fhir-data-utils-ts/claims'
-import {coverageEligibilityResponseFlatToFhir} from 'fhir-data-utils-ts'
+import {AppointmentClaim,ScheduleClaim,SlotClaim,CommunicationClaim as C,TaskClaim as T, CoverageEligibilityRequestClaim as Q, CoverageEligibilityResponseClaim as A} from 'fhir-data-utils-ts/claims'
+import {EncounterClaim,coverageEligibilityResponseFlatToFhir} from 'fhir-data-utils-ts'
 import {HealthcareActorRoles} from 'sos-data-utils-ts/healthcare-roles'
 import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
 import {buildIndividualDidWeb,buildOrganizationDidWeb} from 'sos-data-utils-ts/hosted-did'
@@ -55,17 +55,24 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
  await peer.provisionCommunicationKeys(peerContext,Buffer.alloc(32,17).toString('base64url'));const peerKeys=peer.getPublicJwks(peerContext)
  const client=await api.openRegisteredCommunicationWallet({walletKeyDerivationId:profile.walletKeyDerivationId,unlockedWalletSeed:seed,registeredPublicJwks:profile.publicJwks,resolveRecipientJwk:async did=>{assert.equal(did,providerDid);return peerKeys.encryption}})
  const task={resourceType:'Task',id:taskId,meta:{claims:{[T.Status]:'requested',[T.Intent]:'order',[T.Code]:'triage',[T.Focus]:`ServiceRequest/${taskId}`,[T.For]:`Patient/${sector===DataspaceSectors.HealthCare?safe.demoOrganizationUuids.healthCare:safe.demoOrganizationUuids.animalCare}`,[T.Requester]:`RelatedPerson/${safe.demoOrganizationUuids.publicSafety}`,[T.Owner]:groupReference,[T.AuthoredOn]:'2025-12-31T12:00:00Z','Task.meta.versionId':'7'}}}
- const state={fault:'',allowCallback:false,communications:[],requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
+ const state={fault:'',encounter:undefined,calendar:undefined,allowCallback:false,communications:[],requests:[],mutations:[],afterReceive:undefined,afterDecrypt:undefined},jobs=new Map()
  async function fetchImpl(url,init){
   assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer synthetic-host-verified-token');assert.equal(init.headers['Content-Type'],'application/x-www-form-urlencoded')
   const path=new URL(url).pathname
-  const allowed=[prefix+'/_search',prefix+'/_search-response',prefix+'/_batch',prefix+'/_batch-response']
+  const allowed=[prefix.replace('/Task', '/Encounter')+'/_search',prefix.replace('/Task', '/Encounter')+'/_search-response',prefix+'/_search',prefix+'/_search-response',prefix+'/_batch',prefix+'/_batch-response']
+  if(state.calendar) {
+   const area = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/organization`
+   for (const type of ['Appointment','Slot','Schedule']) {
+    allowed.push(...['_search','_search-response'].map(action=>`${area}/org.hl7.fhir.api/${type}/${action}`))
+   }
+   allowed.push(...['_batch','_batch-response'].map(action=>`${area}/org.hl7.fhir.r5/Encounter/${action}`))
+  }
   if(state.allowCallback) {
    const area = `/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}`
    allowed.push(...['_batch','_batch-response'].map(action=>`${area}/organization/org.hl7.fhir.api/Communication/${action}`))
    allowed.push(...['_search','_search-response'].map(action=>`${area}/individual/org.hl7.fhir.api/Communication/${action}`))
   }
-  assert.ok(allowed.includes(path),'only fixed triage and callback Communication routes')
+  assert.ok(allowed.includes(path),'only fixed triage, handover and callback Communication routes')
   const packed=new URLSearchParams(init.body).get('request');assert.ok(packed)
   const opened=await peer.unpackWithContext(packed,{context:peerContext}),message=opened.content
   assert.equal(await crypto.verifyJws(opened.meta.jws.compact,clientSigning),true);assert.equal(message.iss,actorDid);assert.equal(message.aud,providerDid);assert.equal(message.client_id,profile.clientId)
@@ -79,7 +86,15 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
   }
   const job=jobs.get(message.thid);assert.ok(job)
   let body
-  if(job.path.endsWith('/Communication/_search')){
+  const match = /\/([A-Za-z]+)\/(_[a-z]+)$/u.exec(job.path)
+  if (state.calendar && match?.[2] === '_search' && Object.hasOwn(state.calendar, match[1])) {
+   body={data:[{resource:state.calendar[match[1]],response:{status:'200'}}]}
+  }else if(state.calendar && job.path.endsWith('/Encounter/_batch')){
+   state.encounter=job.message.body.data[0].resource
+   body={data:[{resource:state.encounter,response:{status:'201'}}]}
+  }else if(job.path.endsWith('/Encounter/_search')){
+   body={data:state.encounter?[{resource:state.encounter,response:{status:'200'}}]:[]}
+  }else if(job.path.endsWith('/Communication/_search')){
    body={data:state.communications.map(resource=>({resource,response:{status:'200'}}))}
   }else if(job.path.endsWith('/_search')){
    const row=structuredClone(task)
@@ -757,4 +772,55 @@ test('checks the enrolled animal and responsible-person authority before and aft
  const started = await client.transitionEmergencyTriageTask(s.input, {taskReference, action: 'start'})
  assert.equal(started.entry.claims[T.Status], 'in-progress')
  assert.equal(s.state.mutations.length, 1)
+})
+
+test('reads only the selected source Encounter through the owned employee session without rewriting the service', async () => {
+ const s=await fixture(),client=new (need())(s.options)
+ const healthcareServiceReference='HealthcareService/synthetic-source'
+ const sourceEncounterReference=`Encounter/${taskId}`
+ s.state.encounter={resourceType:'Encounter',id:taskId,meta:{claims:{
+  [EncounterClaim.Status]:'in-progress',[EncounterClaim.ServiceType]:healthcareServiceReference,
+ }}}
+ const input={sourceEncounterReference,healthcareServiceReference}
+ assert.deepEqual(await client.readEncounterHandoverSource(s.input,input),s.state.encounter)
+ assert.ok(s.state.requests[0].path.endsWith('/organization/org.hl7.fhir.r5/Encounter/_search'))
+ assert.equal(s.state.requests[0].message.body.data[0].resource.meta.claims[EncounterClaim.Identifier],`urn:uuid:${taskId}`)
+ s.state.encounter.meta.claims[EncounterClaim.ServiceType]='HealthcareService/other-service'
+ await assert.rejects(client.readEncounterHandoverSource(s.input,input),/source_healthcare_service_mismatch/u)
+ await s.vault.put(collections.workflowAuthorizations,{...s.authorization,status:'inactive'})
+ const previousCalls=s.state.requests.length
+ await assert.rejects(client.readEncounterHandoverSource(s.input,input),/current_encounter_consent_required/u)
+ assert.equal(s.state.requests.length,previousCalls)
+})
+
+test('opens the registered employee and starts one service-bound Encounter from the exact imported appointment', async () => {
+ const s = await fixture()
+ const client = new (need())(s.options)
+ const provider = `Organization/${s.profile.routeContext.tenantId}`
+ const appointment = `Appointment/${safe.resourceUuid}`
+ const subject = `Patient/${safe.wearableUuid}`
+ const location = 'Location/synthetic-clinic'
+ const service = 'HealthcareService/synthetic-source'
+ const start = '2026-01-02T12:30:00.000Z'
+ const row = (resourceType,id,claims) => ({resourceType,id,meta:{claims}})
+ s.state.calendar = {
+  Appointment:row('Appointment',safe.resourceUuid,{
+   [AppointmentClaim.Identifier]:safe.resourceUuid,[AppointmentClaim.Status]:'fulfilled',
+   [AppointmentClaim.ParticipantActor]:[subject],[AppointmentClaim.SupportingInfo]:provider,
+   [AppointmentClaim.Location]:location,[AppointmentClaim.Slot]:'Slot/synthetic-slot',[AppointmentClaim.Date]:start,
+  }),
+  Slot:row('Slot','synthetic-slot',{[SlotClaim.Start]:start,[SlotClaim.Schedule]:'Schedule/synthetic-schedule'}),
+  Schedule:row('Schedule','synthetic-schedule',{[ScheduleClaim.Actor]:[location,service]}),
+ }
+ const result = await client.startImportedAppointmentEncounter(s.input,appointment)
+ assert.equal(result.created,true)
+ assert.equal(result.encounterReference,`Encounter/${s.state.encounter.id}`)
+ assert.equal(s.state.encounter.meta.claims[EncounterClaim.ServiceType],service)
+ assert.equal(s.state.encounter.meta.claims[EncounterClaim.Subject],subject)
+ assert.equal(s.state.encounter.meta.claims[EncounterClaim.Appointment],appointment)
+ assert.deepEqual(s.state.requests.filter(({path})=>!path.endsWith('-response')).map(({path})=>path.split('/').slice(-2).join('/')),
+  ['Appointment/_search','Slot/_search','Schedule/_search','Encounter/_search','Encounter/_batch','Encounter/_search'])
+ const repeated = await client.startImportedAppointmentEncounter(s.input,appointment)
+ assert.deepEqual(repeated,{created:false,encounterReference:result.encounterReference})
+ assert.equal(s.state.mutations.length,1)
 })

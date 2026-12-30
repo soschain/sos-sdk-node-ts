@@ -1,3 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { CommunicationClaim, EncounterClaim, EncounterStatusR5, type FhirResource } from 'fhir-data-utils-ts'
+import { BundleReader, BundleTypes } from 'sos-data-utils-ts/bundle-contract'
+import { GatewayRouteFormats } from 'sos-data-utils-ts/gateway-response-contract'
+import type { RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
+import { extractBundleSearchResources, summarizeBundleResponse, unwrapBundleLikeResponseBody } from 'sos-sdk-core-ts/gateway-response-reader'
+import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
 import {
   prepareEncounterTransferOrchestration,
   type EncounterTransferOrchestrationInput,
@@ -27,6 +34,108 @@ export type AcceptedEncounterHandoverPersistence = Readonly<{
     commit: AcceptedEncounterHandoverCommit,
   ): Promise<AcceptedEncounterHandoverReceipt>
 }>
+
+type HandoverGatewayTransport = Readonly<{
+  submitAndPoll(
+    submitPath: string,
+    pollPath: string,
+    payload: Record<string, unknown>,
+  ): Promise<Readonly<{ submit?: { status: number }; poll: { status?: number; body: unknown } }>>
+}>
+
+export class EncounterHandoverGatewayError extends Error {
+  constructor(message: string, readonly status: 404 | 409 | 502) { super(message) }
+}
+
+/** Retains the established handover identifiers and projection thread across retries. */
+export function encounterHandoverUuid(purpose: string, coordinates: string): string {
+  const bytes = createHash('sha256').update(`${purpose}\0${coordinates}`).digest().subarray(0, 16)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** Fixed handover operations over an already bound actor's authenticated transport. */
+export function createEncounterHandoverGatewayOperations({ route, transport }: Readonly<{
+  route: RouteContext
+  transport: HandoverGatewayTransport
+}>) {
+  const organization = { ...route, version: 'v1', section: 'organization' }
+  const sourcePath = buildTenantResourceActionPath({
+    ...organization, format: 'org.hl7.fhir.r5', resourceType: 'Encounter', action: '_search',
+  })
+  const projectionPath = buildTenantResourceActionPath({
+    ...organization, format: GatewayRouteFormats.FhirApi, resourceType: 'Communication', action: '_batch',
+  })
+
+  async function exchange(path: string, payload: Record<string, unknown>, failure: string) {
+    const result = await transport.submitAndPoll(path, path + '-response', payload)
+    const submitted = result.submit?.status
+    const completed = result.poll.status
+    if (submitted === undefined || submitted < 200 || submitted >= 300
+      || completed === undefined || completed < 200 || completed >= 300 || completed === 202) {
+      throw new EncounterHandoverGatewayError(failure, 502)
+    }
+    return result.poll.body
+  }
+
+  return {
+    async readActiveSource(reference: string): Promise<FhirResource & Readonly<{ resourceType: 'Encounter'; id: string }>> {
+      const id = /^Encounter\/([A-Za-z0-9.\-]{1,64})$/u.exec(reference.trim())?.[1]
+      if (!id || id.includes('..') || id === 'encounter-') throw new TypeError('resource_reference_invalid')
+      const identifier = id.startsWith('encounter-') ? id.slice('encounter-'.length) : id
+      const body = await exchange(sourcePath, {
+        thid: `encounter-transfer-source-${randomUUID()}`,
+        body: {
+          resourceType: 'Bundle',
+          type: BundleTypes.batch,
+          data: [{ resource: {
+            resourceType: 'Encounter',
+            id: 'search',
+            meta: { claims: { [EncounterClaim.Identifier]: `urn:uuid:${identifier}` } },
+          } }],
+        },
+      }, 'source_encounter_read_failed')
+      const matches = extractBundleSearchResources(body)
+        .filter(resource => resource.resourceType === 'Encounter' && resource.id === id)
+      if (!matches.length) throw new EncounterHandoverGatewayError('source_encounter_not_found', 404)
+      if (matches.length !== 1) throw new EncounterHandoverGatewayError('source_encounter_ambiguous', 502)
+      const resource = matches[0] as FhirResource & Readonly<{ resourceType: 'Encounter'; id: string }>
+      const claims = resource.meta?.claims
+      const rawStatus = claims && typeof claims === 'object' && !Array.isArray(claims)
+        ? (claims as Record<string, unknown>)[EncounterClaim.Status] : undefined
+      const status = Array.isArray(rawStatus) && rawStatus.length === 1 ? rawStatus[0] : rawStatus
+      if (!status) throw new EncounterHandoverGatewayError('source_encounter_status_required', 502)
+      if (status !== EncounterStatusR5.InProgress && status !== EncounterStatusR5.OnHold) {
+        throw new EncounterHandoverGatewayError('source_encounter_not_active', 409)
+      }
+      return resource
+    },
+
+    async projectAccepted(projection: Readonly<Record<string, unknown>>, idempotencyKey: string): Promise<void> {
+      const bundle = new BundleReader(projection)
+      const [entry, extra] = bundle.getEntries()
+      const resource = entry?.resource
+      if (bundle.getBundleType() !== BundleTypes.batch || extra || resource?.resourceType !== 'Communication'
+        || !idempotencyKey || resource.meta?.claims?.[CommunicationClaim.Identifier] !== idempotencyKey) {
+        throw new TypeError('encounter_handover_projection_invalid')
+      }
+      const failure = 'encounter_handover_projection_failed'
+      const body = await exchange(projectionPath, {
+        thid: `encounter-transfer-projection-${encounterHandoverUuid('projection', idempotencyKey)}`,
+        body: projection,
+      }, failure)
+      const result = summarizeBundleResponse(body)
+      const { data, entry: responseEntries } = unwrapBundleLikeResponseBody(body)
+      const receipts = Array.isArray(data) ? data : Array.isArray(responseEntries) ? responseEntries : []
+      if (result.hasErrors || result.errorOperations || result.successfulOperations !== 1
+        || receipts.length !== 1 || receipts[0]?.id !== idempotencyKey.replace(/^urn:uuid:/u, '')) {
+        throw new EncounterHandoverGatewayError(failure, 502)
+      }
+    },
+  }
+}
 
 /**
  * Prepare and atomically persist one accepted Encounter handover.

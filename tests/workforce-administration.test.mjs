@@ -49,7 +49,9 @@ async function fixture(handler, hostCoverage = ctx.jurisdiction){
   decrypt:packed=>caller.unpackWithContext(packed,{context:callerContext}),resolveGatewaySigningJwk:async requested=>{assert.equal(requested,did);return key}})
  const messages=[],replies=new Map()
  const fetchImpl=async(url,init)=>{
-  const path=new URL(url).pathname,isHost=path.startsWith('/host/'),wallet=isHost?host:tenant,context=isHost?hostContext:tenantContext
+  const path=new URL(url).pathname
+  // The unified identity URL is host-routed, but it still uses the tenant's registered transport keys.
+  const isHost=path.startsWith('/host/')&&!path.includes('/identity/auth/'),wallet=isHost?host:tenant,context=isHost?hostContext:tenantContext
   const decoded=await wallet.unpackWithContext(new URLSearchParams(init.body).get('request'),{context})
   const compact=decoded.meta.jws.compact,header=JSON.parse(Buffer.from(compact.split('.')[0],'base64url'))
   assert.equal(Object.hasOwn(header,'jwk'),false);assert.equal(await crypto.verifyJws(compact,callerPublic.signing),true)
@@ -360,7 +362,7 @@ test('fails closed on foreign seat/contact projection and caller-misbinding inst
 })
 test('uses exact employee and device selectors for registered lifecycle without hidden licence release',async()=>{
  need('changeEmployee');need('revokeDevice')
- const f=await fixture(async path=>({iss:path.includes('/Employee/')?tenantIssuer:hostDid,body:{data:[{response:{status:'200'},resource:path.includes('/Device/')?{resourceType:'Device',id:'synthetic-employee-client',status:'revoked'}:{id:safe.resourceUuid}}]}}))
+ const f=await fixture(async path=>({iss:path.includes('/Employee/')?tenantIssuer:hostDid,body:{data:[{response:{status:'200'},resource:path.endsWith('/identity/auth/_revoke')?{resourceType:'Device',id:'synthetic-employee-client',status:'revoked'}:{id:safe.resourceUuid}}]}}))
  for(const action of ['disable','reactivate','purge'])await f.client.changeEmployee({action,resourceId:safe.resourceUuid,employeeClaims:{[Person.Identifier]:employeeDid,[Person.Telephone]:phone.contact,[Person.OccupationIdentifierValue]:role,[Person.MemberOfTaxId]:ctx.tenantId}},{intervalMs:0})
  await f.client.revokeDevice({licenseId:'synthetic-employee-seat',clientId:'synthetic-employee-client'},{intervalMs:0})
  const requests=f.messages.filter(row=>!row.path.endsWith('-response'))
@@ -370,7 +372,8 @@ test('uses exact employee and device selectors for registered lifecycle without 
  assert.equal(requests[1].message.body.data[0].type,'Employee-create-request-v1.0');assert.equal(requests[2].message.body.data[0].type,'Employee-purge-request-v1.0')
  assert.equal(requests[1].message.body.data[0].resource.meta.claims[Person.OccupationIdentifierValue],role)
  assert.equal(requests[1].message.body.data[0].resource.meta.claims[Person.MemberOfTaxId],ctx.tenantId)
- assert.match(requests[3].path,/\/Device\/_revoke$/u)
+ assert.equal(requests[3].path,`/host/cds-${ctx.jurisdiction}/v1/${ctx.sector}/${ctx.tenantId}/identity/auth/_revoke`)
+ assert.equal(f.messages.at(-1).path,`/host/cds-${ctx.jurisdiction}/v1/${ctx.sector}/${ctx.tenantId}/identity/auth/_revoke-response`)
  await assert.rejects(f.client.changeEmployee({action:'purge',resourceId:'*',employeeClaims:{}},{intervalMs:0}))
  assert.equal(f.messages.length,8)
 })

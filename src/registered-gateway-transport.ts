@@ -1,7 +1,7 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {CryptographyService,type PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import {buildGatewayApplicationHeaders} from 'sos-data-utils-ts/gateway-application-identity'
-import type {AppInfo,PollOptions,SubmitAndPollResult} from 'sos-data-utils-ts/gateway-transport-contract'
+import type {AppInfo,PollOptions,RouteContext,SubmitAndPollResult} from 'sos-data-utils-ts/gateway-transport-contract'
 
 export type VerifiedGatewaySecureAdapter=Readonly<{
  gatewayDid:string
@@ -46,12 +46,22 @@ export function gatewayResponseEntries(value:unknown):Row[]{
  return Array.isArray(body?.data)?body.data.map(record).filter((row):row is Row=>!!row):[]
 }
 
+/** Bind only single tenant route segments. A formatter alone cannot enforce this.
+ * Copy them before creating an asynchronous client so its authority cannot drift. */
+export function bindRegisteredGatewayRoute({tenantId,jurisdiction,sector}:RouteContext):RouteContext{
+ const route={tenantId,jurisdiction,sector}
+ if(Object.values(route).some(value=>typeof value!=='string'||!(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value)))){
+  throw new TypeError('registered_gateway_route_invalid')
+ }
+ return Object.freeze(route)
+}
+
 /** Internal transport: the host supplies trusted signing custody and each operation's expected issuer separately. */
 export class RegisteredGatewayTransport{
  constructor(private readonly options:Readonly<{
   baseUrl:string;bearerToken:string;appInfo?:AppInfo;requestTimeoutMs?:number;fetchImpl?:typeof fetch
   secureTransportAdapter?:VerifiedGatewaySecureAdapter;errorPrefix:string
-  submitError:(status:number,body:unknown)=>Error
+  submitError:(status:number,body:unknown,source:'http'|'operation')=>Error
  }>){ }
  private failure(reason:string):Error{return new Error(`${this.options.errorPrefix}_${reason}`)}
  async post(path:string,payload:Row,bearerToken=this.options.bearerToken,plaintextMediaType:
@@ -68,7 +78,7 @@ export class RegisteredGatewayTransport{
   })
   const raw=await response.text();let body:unknown=raw
   if(raw){try{body=JSON.parse(raw)}catch{}}
-  if(!response.ok)throw this.options.submitError(response.status,body)
+  if(!response.ok)throw this.options.submitError(response.status,body,'http')
   if(secure&&response.status!==202){
    const responsePacked=typeof body==='string'?new URLSearchParams(body).get('response'):record(body)?.response
    if(typeof responsePacked!=='string'||!responsePacked.trim())throw this.failure('encrypted_response_required')
@@ -89,7 +99,7 @@ export class RegisteredGatewayTransport{
     const envelope=record(poll.body)
     if(this.options.secureTransportAdapter&&(envelope?.iss!==expectedResponseIssuer||envelope?.aud!==payload.iss||envelope?.thid!==payload.thid))throw this.failure('response_binding_invalid')
     if((envelope?.iss!==undefined&&envelope.iss!==expectedResponseIssuer)||(envelope?.aud!==undefined&&envelope.aud!==payload.iss)||(envelope?.thid!==undefined&&envelope.thid!==payload.thid))throw this.failure('response_issuer_binding_invalid')
-    for(const row of gatewayResponseEntries(poll.body)){const status=Number(record(row.response)?.status);if(status>=400)throw this.options.submitError(status,poll.body)}
+    for(const row of gatewayResponseEntries(poll.body)){const status=Number(record(row.response)?.status);if(status>=400)throw this.options.submitError(status,poll.body,'operation')}
     return {...poll,attempts}
    }
    const remaining=timeout-(Date.now()-started)

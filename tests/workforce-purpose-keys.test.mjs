@@ -32,9 +32,9 @@ function harness(){
   fetchImpl:async(url,init)=>{
    const message=JSON.parse(new URLSearchParams(init.body).get('request'));messages.push({url,message})
    if(!url.endsWith('-response'))return new Response('{}',{status:202})
-   const body=url.includes('/Token/')?{initial_access_token:'synthetic-initial-access',token_type:'Bearer',expires_in:60,scope:'dcr:register'}:
+   const body=url.endsWith('/identity/auth/_exchange-response')?{initial_access_token:'synthetic-initial-access',token_type:'Bearer',expires_in:60,scope:'dcr:register'}:
     {data:[{type:'openid-dcr-request',response:{status:'201'},resource:{resourceType:'Device',id:'synthetic-registered-client',client_id:'synthetic-registered-client',registration_access_token:'synthetic-client-secret',registration_client_uri:'https://example.invalid/registration'}}]}
-   const envelope={iss:url.includes('/Token/')?providerDid:gatewayDid,aud:message.iss,thid:message.thid,body}
+   const envelope={iss:url.endsWith('/identity/auth/_exchange-response')?providerDid:gatewayDid,aud:message.iss,thid:message.thid,body}
    return Response.json({response:JSON.stringify(envelope)})
   }})
  return {client,messages}
@@ -44,7 +44,7 @@ test('retains the actual five DCR purposes and excludes the sixth document-at-re
  const {client,messages}=harness(),publicJwks=descriptors.filter(key=>key.purpose!=='document-at-rest').map(key=>key.publicJwk)
  const result=await client.enrollEmployeeDevice(input(publicJwks),{intervalMs:0})
  assert.equal(result.clientId,'synthetic-registered-client')
- const dcr=messages.find(row=>row.url.endsWith('/Device/_dcr')).message
+ const dcr=messages.find(row=>row.url.endsWith('/identity/auth/_dcr')).message
  assert.deepEqual(dcr.body.jwks.keys,publicJwks)
  assert.equal(dcr.body.jwks.keys.length,5)
  assert.equal(dcr.body.jwks.keys.some(key=>key.kid==='synthetic-document-key'),false)
@@ -67,7 +67,7 @@ test('consumes the real custody helper projection without inventing purpose labe
  const {client,messages}=harness()
  const result=await client.enrollEmployeeDevice({...input(custody.publicJwks),enrollmentKeyDescriptors:custody.descriptors},{intervalMs:0})
  assert.equal(result.clientId,'synthetic-registered-client')
- const keys=messages.find(row=>row.url.endsWith('/Device/_dcr')).message.body.jwks.keys
+ const keys=messages.find(row=>row.url.endsWith('/identity/auth/_dcr')).message.body.jwks.keys
  assert.deepEqual(keys,custody.publicJwks);assert.equal(keys.length,5)
  assert.equal(keys.some(key=>key.kid===custody.storagePublicJwk.kid),false)
 })
