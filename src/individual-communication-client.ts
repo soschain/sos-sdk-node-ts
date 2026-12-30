@@ -7,7 +7,11 @@ import { HttpMediaTypes, HttpRequestMethods, HttpStatusCodes } from 'sos-data-ut
 import { BundleOperations, BundleTypes } from 'sos-data-utils-ts/bundle-contract'
 import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
 import type { PollOptions, RouteContext, SubmitAndPollResult } from 'sos-data-utils-ts/gateway-transport-contract'
-import { buildIncidentWearableLinkBundle } from 'sos-data-utils-ts/incident-device-observation'
+import {
+  buildIncidentWearableCommandBundle,
+  type IncidentWearableStartCommand,
+  type IncidentWearableStopCommand,
+} from 'sos-data-utils-ts/incident-device-observation'
 import { bindRegisteredGatewayRoute, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 
 type Profile = Readonly<{
@@ -142,15 +146,28 @@ export function createIndividualCommunicationClient(options: Options) {
     return (await transport.poll(path, message, providerDid ?? '', { intervalMs: 250, timeoutMs: 30_000 })).body
   }
 
+  async function executeWearableCommand(input: Parameters<typeof buildIncidentWearableCommandBundle>[0], kind: 'link' | 'sharing'): Promise<void> {
+    if (!adapter) throw new TypeError(`${prefix}_wearable_${kind}_requires_registered_transport`)
+    const envelope = record(await execute('_batch', buildIncidentWearableCommandBundle(input)))
+    const entries = record(envelope?.body)?.data
+    const receipt = Array.isArray(entries) && entries.length === 1 ? record(entries[0]) : undefined
+    if (receipt?.id !== input.operationId || record(receipt.response)?.status !== String(HttpStatusCodes.Ok)) {
+      throw new Error(`${prefix}_wearable_${kind}_receipt_invalid`)
+    }
+  }
+
   return {
-    async linkIncidentWearable(input: Parameters<typeof buildIncidentWearableLinkBundle>[0]): Promise<void> {
-      if (!adapter) throw new TypeError(`${prefix}_wearable_link_requires_registered_transport`)
-      const envelope = record(await execute('_batch', buildIncidentWearableLinkBundle(input)))
-      const entries = record(envelope?.body)?.data
-      const receipt = Array.isArray(entries) && entries.length === 1 ? record(entries[0]) : undefined
-      if (receipt?.id !== input.operationId || record(receipt.response)?.status !== String(HttpStatusCodes.Ok)) {
-        throw new Error(`${prefix}_wearable_link_receipt_invalid`)
-      }
+    async linkIncidentWearable(input: Readonly<{ operationId: string; subjectDid: string; deviceId: string; label: string }>): Promise<void> {
+      const { operationId, subjectDid, deviceId, label } = input
+      await executeWearableCommand({ operationId, subjectDid, command: { operation: 'link', deviceId, label } }, 'link')
+    },
+
+    async setIncidentWearableSharing(input: Readonly<{
+      operationId: string
+      subjectDid: string
+      command: IncidentWearableStartCommand | IncidentWearableStopCommand
+    }>): Promise<void> {
+      await executeWearableCommand(input, 'sharing')
     },
 
     async searchParticipants({ subjectDid, recipientActorId }: Readonly<{ subjectDid: string; recipientActorId?: string }>) {

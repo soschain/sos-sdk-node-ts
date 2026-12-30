@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start or stop incident wearable sharing through the registered Communication client and accept only the exact signed terminal receipt.
+
 - Link an incident wearable through registered Individual Communication and require the stored operation's exact signed receipt.
 
 - Use the canonical patient-device Observation route for the registered responder’s latest incident sample, keeping the existing scoped token and reply validation.

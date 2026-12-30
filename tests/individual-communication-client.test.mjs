@@ -1,4 +1,4 @@
-// Flow contract: registered individual Communication verifies exchange identity and exact operation results. Appointment notices retain their subject and category scope. Wearable linking requires registered transport and one matching storage receipt.
+// Flow contract: registered individual Communication verifies exchange identity and exact operation results. Appointment notices retain their subject and category scope. Wearable commands require registered transport and one matching storage receipt.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CommunicationCategoryCodes, CommunicationClaim } from 'fhir-data-utils-ts'
@@ -101,6 +101,30 @@ test('links a wearable only after a registered Communication exchange returns it
     async fetchImpl() { assert.fail('No plaintext wearable-link request may be sent') },
   })
   await assert.rejects(localClient.linkIncidentWearable(input), /wearable_link_requires_registered_transport/u)
+})
+
+test('starts and stops incident wearable sharing through signed Communication and checks the command receipt', async () => {
+  const start = { operation: 'start', deviceId: example.wearableUuid, incidentId: 'synthetic-incident', requestId: example.resourceUuid }
+  const stop = { operation: 'stop', deviceId: example.wearableUuid }
+  const operationId = example.organizationScopedResources.scheduleUuid
+  for (const command of [start, stop]) {
+    const input = { subjectDid, operationId, command }
+    const receipt = { id: operationId, response: { status: '200' } }
+    const { client, calls, messages } = clientWithResponse([receipt])
+    await client.setIncidentWearableSharing(input)
+
+    const claims = messages[0].body.data[0].resource.meta.claims
+    assert.equal(claims[CommunicationClaim.Subject], subjectDid)
+    assert.equal(claims[CommunicationClaim.Identifier], operationId)
+    const payload = Buffer.from(claims[CommunicationClaim.ContentAttachmentData], 'base64').toString('utf8')
+    assert.deepEqual(JSON.parse(payload), command)
+    assert.deepEqual(calls.map(({ url }) => url.pathname.split('/').slice(-2).join('/')),
+      ['Communication/_batch', 'Communication/_batch-response'])
+    await assert.rejects(clientWithResponse([{ ...receipt, id: example.resourceUuid }]).client.setIncidentWearableSharing(input),
+      /wearable_sharing_receipt_invalid/u)
+    await assert.rejects(clientWithResponse([{ response: { status: '403' } }]).client.setIncidentWearableSharing(input),
+      error => error instanceof IndividualCommunicationExchangeError && error.status === 403 && error.source === 'operation')
+  }
 })
 
 test('distinguishes an unavailable HTTP search from a denied operation and rejects receipt substitution', async () => {
