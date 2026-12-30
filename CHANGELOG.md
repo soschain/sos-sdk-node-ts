@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export the registered incident reader error from the same SDK entry point as the reader so downstream apps can handle a denial with separately installed SDK Core versions.
+
 - Require the exact four successful Gateway write receipts before marking an accepted Encounter handover as projected.
 
 - Record an incident wearable Observation through registered Communication and verify its signed storage receipt.

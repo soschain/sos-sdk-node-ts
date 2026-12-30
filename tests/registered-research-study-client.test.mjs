@@ -160,7 +160,10 @@ test('signs a registered employee presentation and rejects a token for another s
  incidentResponse=Response.json(incidentFeed)
  assert.deepEqual(await responder.readIncidentHeartRate({subjectDid,incidentId}),incidentFeed)
  incidentResponse=new Response(null,{status:403})
- await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),{status:403})
+ await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}), error => {
+  assert.equal(typeof sdk.IncidentDeviceResponseError,'function','Use the error exported by the Node SDK that opened the registered reader.')
+  return error instanceof sdk.IncidentDeviceResponseError && error.status === 403
+ })
  assert.equal(incidentReads.length,3,'A rejected canonical read must not fall back.')
  permitIncidentToken=false
  await assert.rejects(responder.readIncidentHeartRate({subjectDid,incidentId}),/registered_incident_device_grant_invalid/u)

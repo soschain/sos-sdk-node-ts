@@ -64,6 +64,7 @@ export * from './madrid-public-registry.js'
 export * from './public-registry-http.js'
 export * from './registered-employee-clinical-care.js'
 export * from './registered-research-study-client.js'
+export { IncidentDeviceResponseError } from 'sos-sdk-core-ts/incident-device-client'
 
 export * from './portal-clinical-document-vault.js'
 
