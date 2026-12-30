@@ -26,7 +26,9 @@ function clientWithResponse(entries, { location = baseUrl, mismatchedThread = fa
         gatewayDid: providerDid,
         async pack(message) { messages.push(message); return 'encrypted-fixture' },
         async unpackVerified() {
-          return { iss: providerDid, aud: actorDid, thid: mismatchedThread ? 'another-request' : messages[0].thid, body: { data: entries } }
+          const request = messages.at(-2)
+          const data = typeof entries === 'function' ? entries(request.body) : entries
+          return { iss: providerDid, aud: actorDid, thid: mismatchedThread ? 'another-request' : request.thid, body: { data } }
         },
       },
     },
@@ -150,7 +152,7 @@ test('searches the selected subject for appointment notices without requiring th
 
   assert.deepEqual(verified.body.data, readback)
   assert.deepEqual(messages[0].body, buildCommunicationParticipantSearchParameters({
-    subject: subjectDid, searchParams: { [CommunicationClaim.Category]: [
+    subject: subjectDid, page: 1, count: 10, searchParams: { [CommunicationClaim.Category]: [
       CommunicationCategoryCodes.Notification.attributeValue, CommunicationCategoryCodes.Reminder.attributeValue,
     ] },
   }))
@@ -160,6 +162,18 @@ test('searches the selected subject for appointment notices without requiring th
   assert.ok(calls[1].url.pathname.endsWith('/individual/org.hl7.fhir.api/Communication/_search-response'))
   await assert.rejects(client.searchAppointmentNotifications({ subjectDid: '*' }), /search_invalid/u)
   assert.equal(calls.length, 2)
+})
+
+test('reads every bounded appointment-notice page and rejects a repeated page', async () => {
+  const rows = Array.from({ length: 21 }, (_, index) => ({ resource: { resourceType: 'Communication', id: `notice-${index}` } }))
+  const pages = [rows.slice(0, 10), rows.slice(10, 20), rows.slice(20)]
+  let delivered = 0
+  const { client, messages } = clientWithResponse(() => pages[delivered++])
+  assert.deepEqual((await client.searchAppointmentNotifications({ subjectDid })).body.data, rows)
+  assert.equal(messages.length, 6)
+  const repeated = clientWithResponse(pages[0])
+  await assert.rejects(repeated.client.searchAppointmentNotifications({ subjectDid }), /search_repeated_page/u)
+  assert.equal(repeated.calls.length, 4)
 })
 
 test('delegates a claims-first individual Communication batch to the opened controller without changing its thread', async () => {

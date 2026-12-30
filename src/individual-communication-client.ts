@@ -159,13 +159,38 @@ export function createIndividualCommunicationClient(options: Options) {
      * authorizes the requester, who need not also be the named recipient. */
     async searchAppointmentNotifications({ subjectDid }: Readonly<{ subjectDid: string }>) {
       if (!didWeb.test(subjectDid)) throw new TypeError(`${prefix}_search_invalid`)
-      return execute('_search', buildCommunicationParticipantSearchParameters({
-        subject: subjectDid,
-        searchParams: { [CommunicationClaim.Category]: [
-          CommunicationCategoryCodes.Notification.attributeValue,
-          CommunicationCategoryCodes.Reminder.attributeValue,
-        ] },
-      }))
+      const count = 10
+      const notices = new Map<string, unknown>()
+      const seenPages = new Set<string>()
+      for (let page = 1; ; page++) {
+        const reply = record(await execute('_search', buildCommunicationParticipantSearchParameters({
+          subject: subjectDid, page, count,
+          searchParams: { [CommunicationClaim.Category]: [
+            CommunicationCategoryCodes.Notification.attributeValue,
+            CommunicationCategoryCodes.Reminder.attributeValue,
+          ] },
+        })))
+        const bundle = record(reply?.body) ?? reply
+        const entries = bundle?.data
+        if (!Array.isArray(entries)) throw new Error(`${prefix}_search_receipt_invalid`)
+        const embedded = record(record(entries[0])?.resource)?.data
+        const rows = Array.isArray(embedded) ? embedded : entries
+        const keys = rows.map(row => {
+          const entry = record(row)
+          const resource = record(entry?.resource) ?? entry
+          const claims = record(record(resource?.meta)?.claims)
+          const id = resource?.id ?? entry?.id ?? claims?.[CommunicationClaim.Identifier]
+          return typeof id === 'string' ? id.replace(/^urn:uuid:/u, '').trim() : JSON.stringify(row)
+        })
+        rows.forEach((row, index) => notices.set(keys[index], row))
+        const total = bundle?.total ?? reply?.total
+        if (rows.length < count || (typeof total === 'number' && Number.isSafeInteger(total) && page * count >= total)) {
+          return { body: { data: [...notices.values()] } }
+        }
+        const signature = JSON.stringify(keys.sort())
+        if (seenPages.has(signature)) throw new Error(`${prefix}_search_repeated_page`)
+        seenPages.add(signature)
+      }
     },
 
     async publish(batch: Readonly<{ resourceType: string; type: string; data: readonly unknown[] }>, parentThread?: string) {

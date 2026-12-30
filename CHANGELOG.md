@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read registered appointment notices in bounded protected pages and reject repeated pages.
+
 - Bind CRD-triggered DTR retrieval to the currently assigned human emergency Task. Recheck the order disclosure grant and Task version around both payer requests.
 
 - Retrieve initial Da Vinci DTR R4 questionnaire packages from an enrolled payer for one authorized order and coverage. Return matched packages only to the trusted server and recheck the clinical grant before returning them.
