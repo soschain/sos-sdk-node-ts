@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retrieve initial Da Vinci DTR R4 questionnaire packages from an enrolled payer for one authorized order and coverage. Return matched packages only to the trusted server and recheck the clinical grant before returning them.
+
 - Bind emergency coverage-requirements discovery to the current human Task assignee and the authorized EHR order. Reuse the PAS payer-authority checks and keep Task transitions independent.
 
 - Query the enrolled Da Vinci CRD order-sign service and correlate coverage requirements to the exact R4 draft, Encounter and primary coverage.
