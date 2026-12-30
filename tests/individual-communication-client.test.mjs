@@ -1,4 +1,4 @@
-// Flow contract: the registered individual transport submits and polls canonical Communication operations with verified identity and preserves the distinction between HTTP and operation denials. Appointment notices retain their exact authorized subject and category scope.
+// Flow contract: registered individual Communication verifies exchange identity and exact operation results. Appointment notices retain their subject and category scope. Wearable linking requires registered transport and one matching storage receipt.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CommunicationCategoryCodes, CommunicationClaim } from 'fhir-data-utils-ts'
@@ -72,6 +72,35 @@ test('reads and publishes only Communication through the canonical secure indivi
     { resource: { resourceType: 'Consent', meta: { claims: {} } } },
   ] }), /communication_batch_invalid/u)
   assert.equal(receipt.calls.length, 2)
+})
+
+test('links a wearable only after a registered Communication exchange returns its exact successful receipt', async () => {
+  const input = { subjectDid, operationId: example.resourceUuid, deviceId: example.wearableUuid, label: 'Pulsómetro' }
+  const receipt = { id: input.operationId, response: { status: '200' } }
+  const { client, calls, messages } = clientWithResponse([receipt])
+  await client.linkIncidentWearable(input)
+  const claims = messages[0].body.data[0].resource.meta.claims
+  assert.equal(claims[CommunicationClaim.Identifier], input.operationId)
+  assert.equal(claims[CommunicationClaim.Subject], subjectDid)
+  assert.equal(claims[CommunicationClaim.ContentReference], 'urn:soschain:operation:incident-wearable')
+  const text = Buffer.from(claims[CommunicationClaim.ContentAttachmentData], 'base64').toString('utf8')
+  assert.deepEqual(JSON.parse(text), { operation: 'link', deviceId: input.deviceId, label: input.label })
+  assert.deepEqual(calls.map(({ url }) => url.pathname.split('/').slice(-2).join('/')),
+    ['Communication/_batch', 'Communication/_batch-response'])
+
+  for (const reply of [[], [receipt, receipt], [{ ...receipt, id: input.deviceId }],
+    [{ ...receipt, response: { status: '201' } }]]) {
+    await assert.rejects(clientWithResponse(reply).client.linkIncidentWearable(input), /wearable_link_receipt_invalid/u)
+  }
+  await assert.rejects(clientWithResponse([receipt], { mismatchedThread: true }).client.linkIncidentWearable(input),
+    /response_binding_invalid/u)
+  await assert.rejects(clientWithResponse([{ response: { status: '403' } }]).client.linkIncidentWearable(input),
+    error => error instanceof IndividualCommunicationExchangeError && error.status === 403 && error.source === 'operation')
+  const localClient = createIndividualCommunicationClient({
+    baseUrl: 'http://127.0.0.1:3300', route, actorDid, bearerToken, profile: { kind: 'local-plain' },
+    async fetchImpl() { assert.fail('No plaintext wearable-link request may be sent') },
+  })
+  await assert.rejects(localClient.linkIncidentWearable(input), /wearable_link_requires_registered_transport/u)
 })
 
 test('distinguishes an unavailable HTTP search from a denied operation and rejects receipt substitution', async () => {

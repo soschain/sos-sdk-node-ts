@@ -7,6 +7,7 @@ import { HttpMediaTypes, HttpRequestMethods, HttpStatusCodes } from 'sos-data-ut
 import { BundleOperations, BundleTypes } from 'sos-data-utils-ts/bundle-contract'
 import { GatewayRouteFormats, GatewayRouteSections } from 'sos-data-utils-ts/gateway-response-contract'
 import type { PollOptions, RouteContext, SubmitAndPollResult } from 'sos-data-utils-ts/gateway-transport-contract'
+import { buildIncidentWearableLinkBundle } from 'sos-data-utils-ts/incident-device-observation'
 import { bindRegisteredGatewayRoute, RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 
 type Profile = Readonly<{
@@ -142,6 +143,16 @@ export function createIndividualCommunicationClient(options: Options) {
   }
 
   return {
+    async linkIncidentWearable(input: Parameters<typeof buildIncidentWearableLinkBundle>[0]): Promise<void> {
+      if (!adapter) throw new TypeError(`${prefix}_wearable_link_requires_registered_transport`)
+      const envelope = record(await execute('_batch', buildIncidentWearableLinkBundle(input)))
+      const entries = record(envelope?.body)?.data
+      const receipt = Array.isArray(entries) && entries.length === 1 ? record(entries[0]) : undefined
+      if (receipt?.id !== input.operationId || record(receipt.response)?.status !== String(HttpStatusCodes.Ok)) {
+        throw new Error(`${prefix}_wearable_link_receipt_invalid`)
+      }
+    },
+
     async searchParticipants({ subjectDid, recipientActorId }: Readonly<{ subjectDid: string; recipientActorId?: string }>) {
       if (!didWeb.test(subjectDid) || (recipientActorId !== undefined && !/^Group\/[A-Za-z0-9.-]{1,128}$/u.test(recipientActorId))) {
         throw new TypeError(`${prefix}_search_invalid`)

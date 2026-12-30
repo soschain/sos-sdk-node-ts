@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Link an incident wearable through registered Individual Communication and require the stored operation's exact signed receipt.
+
 - Use the canonical patient-device Observation route for the registered responder’s latest incident sample, keeping the existing scoped token and reply validation.
 
 - Read registered appointment notices in bounded protected pages and reject repeated pages.
