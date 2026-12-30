@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require the exact four successful Gateway write receipts before marking an accepted Encounter handover as projected.
+
 - Record an incident wearable Observation through registered Communication and verify its signed storage receipt.
 
 - Start or stop incident wearable sharing through the registered Communication client and accept only the exact signed terminal receipt.

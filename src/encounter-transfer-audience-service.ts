@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { CommunicationClaim, EncounterClaim, EncounterStatusR5, type FhirResource } from 'fhir-data-utils-ts'
-import { BundleReader, BundleTypes } from 'sos-data-utils-ts/bundle-contract'
+import { BundleTypes, type BundleEntry } from 'sos-data-utils-ts/bundle-contract'
 import { GatewayRouteFormats } from 'sos-data-utils-ts/gateway-response-contract'
 import type { RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
 import { extractBundleSearchResources, summarizeBundleResponse, unwrapBundleLikeResponseBody } from 'sos-sdk-core-ts/gateway-response-reader'
 import { buildTenantResourceActionPath } from 'sos-sdk-core-ts/gateway-routing'
+import { CommunicationBundleReader } from 'sos-sdk-core-ts/communication-bundle'
 import {
   prepareEncounterTransferOrchestration,
   type EncounterTransferOrchestrationInput,
@@ -54,6 +55,34 @@ export function encounterHandoverUuid(purpose: string, coordinates: string): str
   bytes[8] = (bytes[8]! & 0x3f) | 0x80
   const hex = bytes.toString('hex')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+function expectedHandoverWrites(projection: Readonly<Record<string, unknown>>, idempotencyKey: string): Set<string> {
+  const invalid = () => new TypeError('encounter_handover_projection_invalid')
+  const bundle = new CommunicationBundleReader(projection)
+  const [entry, extra] = bundle.getEntries()
+  if (extra || !idempotencyKey || entry?.resource?.meta?.claims?.[CommunicationClaim.Identifier] !== idempotencyKey) {
+    throw invalid()
+  }
+  const message = bundle.openCommunication(0)
+  const writes = message.getEntries()
+  if (message.getStatus() !== 'completed' || message.getInnerBundleType() !== BundleTypes.batch || writes.length !== 4) {
+    throw invalid()
+  }
+  const expected = new Set<string>()
+  let encounters = 0
+  for (const { request, resource } of writes) {
+    const { id, resourceType } = resource ?? {}
+    if (!id || !/^[A-Za-z0-9.-]{1,64}$/u.test(id) || id === '.' || id === '..'
+      || (resourceType !== 'Encounter' && resourceType !== 'EncounterHistory')
+      || request?.method !== 'POST' || request.url !== resourceType) throw invalid()
+    const reference = `${resourceType}/${id}`
+    if (expected.has(reference)) throw invalid()
+    expected.add(reference)
+    if (resourceType === 'Encounter') encounters++
+  }
+  if (encounters !== 2) throw invalid()
+  return expected
 }
 
 /** Fixed handover operations over an already bound actor's authenticated transport. */
@@ -114,23 +143,25 @@ export function createEncounterHandoverGatewayOperations({ route, transport }: R
     },
 
     async projectAccepted(projection: Readonly<Record<string, unknown>>, idempotencyKey: string): Promise<void> {
-      const bundle = new BundleReader(projection)
-      const [entry, extra] = bundle.getEntries()
-      const resource = entry?.resource
-      if (bundle.getBundleType() !== BundleTypes.batch || extra || resource?.resourceType !== 'Communication'
-        || !idempotencyKey || resource.meta?.claims?.[CommunicationClaim.Identifier] !== idempotencyKey) {
-        throw new TypeError('encounter_handover_projection_invalid')
-      }
+      const expected = expectedHandoverWrites(projection, idempotencyKey)
+      const count = expected.size
       const failure = 'encounter_handover_projection_failed'
       const body = await exchange(projectionPath, {
         thid: `encounter-transfer-projection-${encounterHandoverUuid('projection', idempotencyKey)}`,
         body: projection,
       }, failure)
-      const result = summarizeBundleResponse(body)
-      const { data, entry: responseEntries } = unwrapBundleLikeResponseBody(body)
-      const receipts = Array.isArray(data) ? data : Array.isArray(responseEntries) ? responseEntries : []
-      if (result.hasErrors || result.errorOperations || result.successfulOperations !== 1
-        || receipts.length !== 1 || receipts[0]?.id !== idempotencyKey.replace(/^urn:uuid:/u, '')) {
+      const response = unwrapBundleLikeResponseBody(body)
+      const receipts = Array.isArray(response.data) ? response.data as BundleEntry[] : []
+      if (response.resourceType !== 'Bundle' || response.type !== '_batch-response'
+        || Object.hasOwn(response, 'entry') || receipts.length !== count
+        || !receipts.every(receipt => {
+          const { id, resource, response: writeResponse } = receipt ?? {}
+          return typeof id === 'string' && resource?.id === id
+            && typeof resource.resourceType === 'string'
+            && (writeResponse?.status === '200' || writeResponse?.status === '201')
+            && expected.delete(`${resource.resourceType}/${id}`)
+        })
+        || summarizeBundleResponse(response).successfulOperations !== count) {
         throw new EncounterHandoverGatewayError(failure, 502)
       }
     },
