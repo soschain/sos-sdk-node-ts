@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require the exact four successful Gateway write receipts before marking an accepted Encounter handover as projected.
+
 - Use the canonical patient-device Observation route for the registered responder’s latest incident sample, keeping the existing scoped token and reply validation.
 
 - Read registered appointment notices in bounded protected pages and reject repeated pages.
