@@ -556,6 +556,32 @@ consumes a terminal result. The launch link uses the OpenID4VP HAIP scheme.
 [OpenID4VC HAIP 1.0](https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html#name-openid-for-verifiable-prese)
 
 
+## Payer documentation packages
+
+Use `createPayerDtrQuestionnairePackageClient` in a trusted clinical server
+when the current CRD assertion calls for documentation. Supply the same
+authorized R4 ServiceRequest, primary Coverage and opaque assertion ID, and
+check that the same clinical grant is current before dispatch and before
+returning results. The adapter posts FHIR Parameters to the enrolled payer's
+`Questionnaire/$questionnaire-package` operation over HTTPS.
+
+This initial retrieval profile supports one order and one coverage. It checks
+each returned collection for a version-bound Questionnaire and an initial
+QuestionnaireResponse that matches the selected patient, ServiceRequest and
+Coverage. References can be relative or absolute to the enrolled EHR.
+Packages can include Libraries, ValueSets and prepopulated answers. Keep them
+on the trusted server. The shared payer transport bounds responses to 64 KiB
+and refuses redirects. An outage, a mismatched response, an error outcome or a
+withdrawn grant yields an unavailable result. The adapter preserves clinical
+care independence and supplies no claim adjudication or payment decision.
+
+The local HTTP fixture covers exact POST content, mismatched patient,
+order and coverage, malformed packages, redirects, outages and revocation. A clinical renderer,
+dependency execution, work-in-progress resume, completed response submission
+and live payer enrollment have separate acceptance requirements.
+
+[HL7 Da Vinci DTR 2.2.0 questionnaire package operation](https://hl7.org/fhir/us/davinci-dtr/2.2.0/en/OperationDefinition-questionnaire-package.html)
+
 ## Payer coverage requirements discovery
 
 `createPayerCoverageRequirementsClient` sends one R4 draft ServiceRequest and
