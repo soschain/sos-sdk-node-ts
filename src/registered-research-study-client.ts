@@ -12,7 +12,7 @@ import { HealthcareCoreSections } from 'sos-data-utils-ts/healthcare-sections'
 import type { IncidentDeviceRead } from 'sos-data-utils-ts/incident-device-observation'
 import type { AppInfo, PollOptions, RouteContext } from 'sos-data-utils-ts/gateway-transport-contract'
 import { buildResearchStudyProfessionalSmartRequest } from 'sos-sdk-core-ts/research-study'
-import { createIncidentDeviceClient } from 'sos-sdk-core-ts/incident-device-client'
+import { createIncidentDeviceObservationReader } from 'sos-sdk-core-ts/incident-device-client'
 import type { RegisteredSmartTokenAlgorithm } from './registered-did-keys.js'
 import { RegisteredGatewayTransport, type VerifiedGatewaySecureAdapter } from './registered-gateway-transport.js'
 import type { openServerProfileCustodyKeys } from './server-profile-custody-keys.js'
@@ -208,11 +208,9 @@ export class RegisteredResearchStudyClient {
       || claims.consent_ids.some(id => typeof id !== 'string' || !id.trim())) throw invalidIncidentGrant()
 
     const fetchImpl = this.options.fetchImpl ?? fetch
-    const client = createIncidentDeviceClient(this.options.ctx, (path, body, requestSignal) =>
+    const client = createIncidentDeviceObservationReader(this.options.ctx, (path, request) =>
       fetchImpl(`${this.baseUrl}${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify(body), redirect: 'error', cache: 'no-store', signal: requestSignal,
+        ...request, headers: { authorization: `Bearer ${token}` }, redirect: 'error', cache: 'no-store',
       }))
     return client.latest({ subjectDid, incidentId }, signal)
   }

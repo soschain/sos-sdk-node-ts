@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the canonical patient-device Observation route for the registered responder’s latest incident sample, keeping the existing scoped token and reply validation.
+
 - Read registered appointment notices in bounded protected pages and reject repeated pages.
 
 - Bind CRD-triggered DTR retrieval to the currently assigned human emergency Task. Recheck the order disclosure grant and Task version around both payer requests.
