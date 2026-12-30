@@ -182,14 +182,14 @@ export function createIndividualCommunicationClient(options: Options) {
           const id = resource?.id ?? entry?.id ?? claims?.[CommunicationClaim.Identifier]
           return typeof id === 'string' ? id.replace(/^urn:uuid:/u, '').trim() : JSON.stringify(row)
         })
+        const signature = JSON.stringify([...keys].sort())
+        if (seenPages.has(signature)) throw new Error(`${prefix}_search_repeated_page`)
+        seenPages.add(signature)
         rows.forEach((row, index) => notices.set(keys[index], row))
         const total = bundle?.total ?? reply?.total
         if (rows.length < count || (typeof total === 'number' && Number.isSafeInteger(total) && page * count >= total)) {
           return { body: { data: [...notices.values()] } }
         }
-        const signature = JSON.stringify(keys.sort())
-        if (seenPages.has(signature)) throw new Error(`${prefix}_search_repeated_page`)
-        seenPages.add(signature)
       }
     },
 

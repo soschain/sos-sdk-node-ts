@@ -27,8 +27,9 @@ function clientWithResponse(entries, { location = baseUrl, mismatchedThread = fa
         async pack(message) { messages.push(message); return 'encrypted-fixture' },
         async unpackVerified() {
           const request = messages.at(-2)
-          const data = typeof entries === 'function' ? entries(request.body) : entries
-          return { iss: providerDid, aud: actorDid, thid: mismatchedThread ? 'another-request' : request.thid, body: { data } }
+          const result = typeof entries === 'function' ? entries(request.body) : entries
+          const body = Array.isArray(result) ? { data: result } : result
+          return { iss: providerDid, aud: actorDid, thid: mismatchedThread ? 'another-request' : request.thid, body }
         },
       },
     },
@@ -174,6 +175,9 @@ test('reads every bounded appointment-notice page and rejects a repeated page', 
   const repeated = clientWithResponse(pages[0])
   await assert.rejects(repeated.client.searchAppointmentNotifications({ subjectDid }), /search_repeated_page/u)
   assert.equal(repeated.calls.length, 4)
+  const repeatedWithTotal = clientWithResponse({ data: pages[0], total: 20 })
+  await assert.rejects(repeatedWithTotal.client.searchAppointmentNotifications({ subjectDid }), /search_repeated_page/u)
+  assert.equal(repeatedWithTotal.calls.length, 4)
 })
 
 test('delegates a claims-first individual Communication batch to the opened controller without changing its thread', async () => {
