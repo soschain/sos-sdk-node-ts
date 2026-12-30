@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Submit only requested Consent mutations from an edited search result so existing permissions stay visible without being written again.
+
 - Export the registered incident reader error from the same SDK entry point as the reader so downstream apps can handle a denial with separately installed SDK Core versions.
 
 - Require the exact four successful Gateway write receipts before marking an accepted Encounter handover as projected.

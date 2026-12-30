@@ -76,13 +76,32 @@ test('saves a subject-only Consent batch and reuses the shared Consent query for
 
 test('submits an edited Consent search result as the canonical write batch', async () => {
   const { client, calls, messages } = setup([writeReceipt, []])
-  const edited = { ...consent, type: 'searchset' }
+  const data = [{ ...consent.data[0], request: { method: 'POST' } }]
+  const edited = { ...consent, type: 'searchset', data }
   await client.saveConsent({ subjectDid, bundle: edited })
 
-  assert.deepEqual(messages[0].body, consent)
+  assert.deepEqual(messages[0].body, { ...consent, data })
   assert.equal(edited.type, 'searchset')
   assert.equal(calls.length, 4)
   await assert.rejects(client.saveConsent({ subjectDid: foreignSubject, bundle: edited }), /subject_mismatch/u)
+  assert.equal(calls.length, 4)
+})
+
+test('saves only the explicit Consent mutation from a search result with an existing projection', async () => {
+  const { client, calls, messages } = setup([writeReceipt, []])
+  const projection = {
+    resource: { resourceType: 'Consent', meta: { claims: {
+      [ClaimConsent.subject]: subjectDid, [ClaimConsent.attachmentId]: 'stored-attachment',
+    } } },
+  }
+  const change = { ...consent.data[0], request: { method: 'POST' } }
+  const edited = { ...consent, type: 'searchset', data: [projection, change] }
+
+  await client.saveConsent({ subjectDid, bundle: edited })
+  assert.deepEqual(messages[0].body, { ...consent, data: [change] })
+  assert.deepEqual(edited.data, [projection, change])
+  assert.equal(calls.length, 4)
+  await assert.rejects(client.saveConsent({ subjectDid, bundle: { ...edited, data: [projection] } }), /consent_mutation_required/u)
   assert.equal(calls.length, 4)
 })
 

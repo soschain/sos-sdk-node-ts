@@ -164,8 +164,10 @@ export function createRegisteredSubjectPartyClient(options: RegisteredSubjectPar
           || entry.resource.meta?.claims?.[ClaimConsent.subject] !== subjectDid)) {
         throw new TypeError(`${prefix}_consent_subject_mismatch`)
       }
-      // Editors can retain the search-result envelope after editing its entries.
-      confirmMutation(await execute('Consent', '_batch', { ...bundle, type: BundleTypes.batch }), bundle.data.length)
+      // Editors retain untouched readback entries beside explicit mutations.
+      const changes = bundle.type === 'searchset' ? bundle.data.filter(entry => entry.request) : bundle.data
+      if (!changes.length) throw new TypeError(`${prefix}_consent_mutation_required`)
+      confirmMutation(await execute('Consent', '_batch', { ...bundle, type: BundleTypes.batch, data: changes }), changes.length)
       return readConsent(subjectDid)
     },
 
