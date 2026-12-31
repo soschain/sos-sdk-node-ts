@@ -4,6 +4,8 @@
 
 ## 0.12.0 - 2026-12-30
 
+- Pin FHIR Data Utils 0.8.9 for the published calendar attachment builders and readers.
+
 - Bind CRD-triggered DTR retrieval to the currently assigned human emergency Task. Recheck the order disclosure grant and Task version around both payer requests.
 
 - Retrieve initial Da Vinci DTR R4 questionnaire packages from an enrolled payer for one authorized order and coverage. Return matched packages only to the trusted server and recheck the clinical grant before returning them.
