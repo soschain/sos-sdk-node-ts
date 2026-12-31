@@ -6,6 +6,7 @@ import {CompositionAttesterModes} from 'fhir-data-utils-ts'
 import type {RegisteredProfileBinding,RegisteredProfileRecord,RegisteredProfileSessionRecord,RegisteredProfileAuthorizedSubject,RegisteredProfileAttester} from 'sos-data-utils-ts/registered-profile-contract'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
+import {buildPersonalImagingStudyScope} from 'sos-data-utils-ts/personal-imaging-study-contract'
 import {RegisteredProfileSessions,type RegisteredProfileSessionsOptions} from './registered-profile-sessions.js'
 import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
@@ -29,7 +30,10 @@ export type RegisteredProfileAccessOptions=RegisteredProfileSessionsOptions&Read
 }>
 type SessionInput=RegisteredProfileBinding&Readonly<{sessionId:string}>
 type AuthInput=SessionInput&Readonly<{idToken:string}>
-type Session=RegisteredProfileSessionRecord&{id:string}
+type Session=RegisteredProfileSessionRecord&{
+ id:string
+ personalImagingGrant?:Readonly<{subjectDid:string;sealedToken:string;expiresAt:number}>
+}
 type Profile=RegisteredProfileRecord&{id:string}
 export type RegisteredProfileView=Omit<RegisteredProfileRecord,'protectedWalletSeed'|'protectedVpToken'|'failedUnlocks'|'lockedUntil'|'allowedSubjectDids'>&Readonly<{allowedSubjectDids:readonly string[]}>
 
@@ -293,10 +297,48 @@ export class RegisteredProfileAccess{
   const requested=input.scopes.map(value=>{const parsed=scope(text(value),input.subjectDid);return buildScopeSmartCompositionAccess({subjectDid:patient,sections:parsed.sections,accessVerb:parsed.head.endsWith('.cruds')?'cruds':parsed.head.endsWith('.rs')?'rs':'r'})})
   const {accessToken,scopes:grantedScopes}=await this.requestSubjectGrant(input,opened,assignment,requested)
   const sealedAccessToken=await this.options.sealer.seal(accessToken,`${input.sessionId}:access-token`)
-  const {attester:_oldAttester,...rest}=opened.session
+  const {attester:_oldAttester,personalImagingGrant:_oldImagingGrant,...rest}=opened.session as Session
   const updated={...rest,subjectDid:patient,selectedSubjectDid:input.subjectDid,scopes:grantedScopes,sealedAccessToken,actorMode:assignment.actorMode,...(assignment.attester?{attester:assignment.attester}:{})}
   await this.commit(opened,updated)
   return this.resolveSession(input)
+ }
+ private imagingSelection(opened:Opened,publicSubjectDid:string) {
+  const session=opened.session as Session
+  const assignment=session.authorizedSubjects?.find(subject=>subject.subjectDid===publicSubjectDid)
+  const subjectDid=assignment?.transportSubjectDid
+  if(!assignment||!subjectDid||!session.authorizedSubjectDids?.includes(publicSubjectDid)
+   ||session.selectedSubjectDid!==publicSubjectDid||session.subjectDid!==subjectDid
+   ||opened.profile.actorKind!==ActorKinds.IndividualController||!['self','controller'].includes(assignment.actorMode))throw denied()
+  return {session,assignment,subjectDid}
+ }
+ /** Opens a narrow imaging grant for the selected first-party controller without changing the clinical grant. */
+ async requestPersonalImagingStudyAccess(input:AuthInput&Readonly<{subjectDid:string}>){
+  const opened=await this.opened(input)
+  const {session,assignment,subjectDid}=this.imagingSelection(opened,input.subjectDid)
+  const scope=buildPersonalImagingStudyScope(subjectDid)
+  const aad=JSON.stringify([input.sessionId,'personal-imaging-study',subjectDid])
+  const openCached=async(owner:Opened,cached:NonNullable<Session['personalImagingGrant']>)=>{
+   const accessToken=text(await this.options.sealer.unseal(cached.sealedToken,aad))
+   await this.commit(owner)
+   return {accessToken,subjectDid,scope}
+  }
+  const usable=(cached:Session['personalImagingGrant']):cached is NonNullable<Session['personalImagingGrant']>=>
+   cached?.subjectDid===subjectDid&&cached.expiresAt>Math.floor(this.now().getTime()/1000)+10
+  const cached=session.personalImagingGrant
+  if(usable(cached))return openCached(opened,cached)
+  const {accessToken,expiresAt}=await this.requestSubjectGrant(input,opened,assignment,[scope],true)
+  const sealedToken=await this.options.sealer.seal(accessToken,aad)
+  try {
+   await this.commit(opened,{...session,personalImagingGrant:{subjectDid,sealedToken,expiresAt}})
+  } catch(error) {
+   if(!(error instanceof Error)||error.message!==changed().message)throw error
+   const current=await this.opened(input)
+   const selection=this.imagingSelection(current,input.subjectDid)
+   const concurrent=selection.session.personalImagingGrant
+   if(selection.subjectDid!==subjectDid||!usable(concurrent))throw error
+   return openCached(current,concurrent)
+  }
+  return {accessToken,subjectDid,scope}
  }
  /** Issue a one-shot grant for the device on the selected card without replacing its clinical session. */
  async requestPatientDeviceObservationAccess(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>){
@@ -331,8 +373,8 @@ export class RegisteredProfileAccess{
   const envelope=record(result.poll.body)
   if(envelope.jti!==operation)throw denied()
   const body=record(envelope.body),accessToken=text(body.access_token)
-  const {scopes}=await this.token(accessToken,opened,text(patient),requested,body,exactScope)
-  return {accessToken,scopes}
+  const {scopes,claims}=await this.token(accessToken,opened,text(patient),requested,body,exactScope)
+  return {accessToken,scopes,expiresAt:Number(claims.exp)}
  }
  private async readSelectedGrant(opened: Opened) {
   const { session, profile } = opened

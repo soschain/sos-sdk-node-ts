@@ -16,6 +16,7 @@ import {encodeMultibaseSha3} from 'antifraud-data-utils-ts/encoding'
 import {HL7_CODING_SYSTEM_V3_ROLE_CODE} from 'fhir-data-utils-ts'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
+import {buildPersonalImagingStudyScope} from 'sos-data-utils-ts/personal-imaging-study-contract'
 import {TransactionalMemoryVaultRepository} from '../dist/transactional-vault.js'
 import {createAesGcmProfileSealer} from '../dist/profile-sealer.js'
 import {protectServerProfileSecret} from '../dist/server-profile-protection.js'
@@ -46,6 +47,7 @@ const canonicalScope=buildScopeSmartCompositionAccess({subjectDid:patient,access
 const observationRoot=buildScopeSmartCompositionAccess({subjectDid:patient,sections:[HealthcareCoreSections.MedicalDevices.attributeValue],accessVerb:'r'})
 const observationScope=`${observationRoot} organization/Observation.r?${new URLSearchParams({subject:patient,device:`Device/${safe.wearableUuid}`})}`
 const withdrawalScope=observationScope.replace('organization/Observation.r?', 'organization/Observation.u?')
+const imagingStudyScope=buildPersonalImagingStudyScope(patient)
 
 const requestedCrud=buildScopeSmartCompositionAccess({subjectDid:alias,accessVerb:'cruds'})
 const canonicalCrud=buildScopeSmartCompositionAccess({subjectDid:patient,accessVerb:'cruds'})
@@ -139,7 +141,7 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
    assert.equal(request.client_assertion_type,'private_key_jwt')
    assert.equal(request.acr_values,'urn:antifraud:acr:openid4vp:individual')
    assert.equal(request.purpose,'TREAT')
-   assert.ok([canonicalScope,observationScope,withdrawalScope,`${canonicalScope} ${canonicalCrud}`,buildScopeSmartCompositionAccess({subjectDid:secondPatient,accessVerb:'rs'})].includes(request.scope))
+   assert.ok([canonicalScope,observationScope,withdrawalScope,imagingStudyScope,`${canonicalScope} ${canonicalCrud}`,buildScopeSmartCompositionAccess({subjectDid:secondPatient,accessVerb:'rs'})].includes(request.scope))
    const selectedPatient=new URLSearchParams(request.scope.split('?')[1]).get('subject')
    const assertion=request.client_assertion.split('.'),header=JSON.parse(Buffer.from(assertion[0],'base64url')),claims=JSON.parse(Buffer.from(assertion[1],'base64url'))
    assert.equal(header.alg,'ES384');assert.equal(header.kid,assertionKey.kid)
@@ -518,4 +520,45 @@ test('opens a device-specific grant without replacing a registered controller’
  await assert.rejects(f.access.requestPatientDeviceObservationAccess({...input,subjectDid:secondAlias}))
  await assert.rejects(f.access.requestPatientDeviceObservationAccess({...input,deviceReference:'Device/*'}))
  await assert.rejects(f.access.requestPatientDeviceObservationWithdrawal({...input,subjectDid:secondAlias}))
+})
+
+test('reuses a sealed imaging grant until it expires, without changing the selected clinical session',async t=>{
+ const f=await begin(t), auth=request(f.sessionId)
+ const input={...auth,subjectDid:alias}
+ await assert.rejects(async()=>f.access.requestPersonalImagingStudyAccess(input))
+ await f.access.refreshAuthorizedSubjects({...auth,verifiedContact:{email:safe.firstContactEmail}})
+ const selected=await f.access.selectAuthorizedSubject({...input,scopes:[requestedScope]})
+ const first=await f.access.requestPersonalImagingStudyAccess(input)
+ assert.equal(first.subjectDid,patient)
+ assert.equal(first.scope,imagingStudyScope)
+ const requests=()=>f.state.requests.filter(row=>row.path===smartPath&&row.message.body.scope===imagingStudyScope).length
+ assert.equal(requests(),1)
+ assert.deepEqual(await f.access.requestPersonalImagingStudyAccess(input),first)
+ assert.equal(requests(),1)
+ assert.equal((await f.access.resolveSession(auth)).accessToken,selected.accessToken)
+ assert.ok(!JSON.stringify(await f.vault.get(sessions,f.sessionId)).includes(first.accessToken))
+ await assert.rejects(f.access.requestPersonalImagingStudyAccess({...input,subjectDid:secondAlias}))
+ f.state.advance(115_000)
+ assert.notEqual((await f.access.requestPersonalImagingStudyAccess(input)).accessToken,first.accessToken)
+ assert.equal(requests(),2)
+})
+
+test('concurrent first requests for the same imaging grant recover the committed token',async t=>{
+ const f=await begin(t), auth=request(f.sessionId)
+ const input={...auth,subjectDid:alias}
+ await f.access.refreshAuthorizedSubjects({...auth,verifiedContact:{email:safe.firstContactEmail}})
+ await f.access.selectAuthorizedSubject({...input,scopes:[requestedScope]})
+ const arriving=f.state.holdSmart()
+ const first=f.access.requestPersonalImagingStudyAccess(input)
+ await arriving
+ const second=f.access.requestPersonalImagingStudyAccess(input)
+ try {
+  // Both requests must have opened the original session before the first grant is persisted.
+  for(let attempt=0;attempt<300&&f.state.requests.filter(row=>row.path===smartPath&&row.message.body.scope===imagingStudyScope).length<2;attempt++){
+   await new Promise(resolve=>setTimeout(resolve,10))
+  }
+  assert.equal(f.state.requests.filter(row=>row.path===smartPath&&row.message.body.scope===imagingStudyScope).length,2)
+ } finally { f.state.releaseSmart() }
+ const [left,right]=await Promise.all([first,second])
+ assert.deepEqual(left,right)
 })
