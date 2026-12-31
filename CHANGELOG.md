@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Open and reuse a sealed short-lived ImagingStudy grant for the selected registered controller. Add the subject-bound gateway client for resumable DICOM imports, study registration and original-instance retrieval. Pin SOS Data Utils 0.8.19 for the shared contract.
+## 0.12.0 - 2026-12-31
 
-## 0.12.0 - 2026-12-30
+- Open and reuse a sealed short-lived ImagingStudy grant for the selected registered controller. Add the subject-bound gateway client for resumable DICOM imports, study registration and original-instance retrieval. Pin SOS Data Utils 0.8.19 for the shared contract.
 
 - Pin FHIR Data Utils 0.8.9 for the published calendar attachment builders and readers.
 
