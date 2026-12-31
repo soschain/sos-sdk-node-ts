@@ -12,6 +12,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./personal-imaging-gateway-client": {
+      "types": "./dist/personal-imaging-gateway-client.d.ts",
+      "default": "./dist/personal-imaging-gateway-client.js"
+    },
     "./emergency-access": {
       "types": "./dist/emergency-access.d.ts",
       "default": "./dist/emergency-access.js"
@@ -207,7 +211,7 @@
     "express": "4.22.3",
     "fhir-data-utils-ts": "0.8.9",
     "livekit-server-sdk": "2.19.2",
-    "sos-data-utils-ts": "0.8.17",
+    "sos-data-utils-ts": "0.8.19",
     "sos-sdk-core-ts": "0.8.9",
     "tasks-core-node-ts": "0.1.3",
     "web-push": "4.0.0"
