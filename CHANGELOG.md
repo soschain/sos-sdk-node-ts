@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin SOS SDK Core 0.8.10 for registered device panel projection.
+
 - Expose the server-side Firestore implementation of the transactional Vault port for shared portal use.
 
 ## 0.12.0 - 2026-12-31
