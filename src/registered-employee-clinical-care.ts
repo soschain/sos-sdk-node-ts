@@ -16,7 +16,7 @@ import {OrganizationWorkflowCapabilities as Cap,OrganizationWorkflowGroupKinds a
 import {buildPractitionerRoleReferenceFromAssignmentIdentifier} from 'sos-data-utils-ts/provenance'
 import {DataspaceSectors} from 'sos-data-utils-ts/dataspace-sectors'
 import type {createPayerCoverageEligibilityClient} from './payer-coverage-eligibility.js'
-import type {createPayerPriorAuthorizationInquiryClient} from './payer-pas-inquiry.js'
+import type {createPayerPriorAuthorizationInquiryClient,createPayerPriorAuthorizationSubmissionClient} from './payer-pas-inquiry.js'
 import type {createPayerCoverageRequirementsClient} from './payer-coverage-requirements.js'
 import type {createPayerDtrQuestionnairePackageClient} from './payer-dtr-questionnaire-package.js'
 import {getHealthcareRoleByClaim} from 'sos-data-utils-ts/healthcare-roles'
@@ -106,6 +106,13 @@ type HumanPayerResolver<T extends HumanPayerAuthority> = (binding: EmergencyPaye
 export type RegisteredEmergencyPriorAuthorizationResolver = HumanPayerResolver<HumanPayerAuthority & Readonly<{
  payer: PayerPriorAuthorizationClient
  inquiry: Omit<PriorAuthorizationInquiry, 'isCurrent'>
+}>>
+type PayerPriorAuthorizationSubmissionClient = ReturnType<typeof createPayerPriorAuthorizationSubmissionClient>
+type PriorAuthorizationSubmission = Parameters<PayerPriorAuthorizationSubmissionClient['submit']>[0]
+/** The server binds the current Task to an explicitly approved, versioned EHR submission and a reserved payer transaction. */
+export type RegisteredEmergencyPriorAuthorizationSubmissionResolver = HumanPayerResolver<HumanPayerAuthority & Readonly<{
+ payer: PayerPriorAuthorizationSubmissionClient
+ submission: PriorAuthorizationSubmission
 }>>
 type PayerCoverageRequirementsClient = ReturnType<typeof createPayerCoverageRequirementsClient>
 type CoverageRequirementsDiscovery = Parameters<PayerCoverageRequirementsClient['discover']>[0]
@@ -258,7 +265,7 @@ export class RegisteredEmployeeClinicalCareClient{
  async #openAssignedPayerTask(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
-  operation: 'coverage' | 'prior_authorization' | 'coverage_requirements' | 'documentation',
+  operation: 'coverage' | 'prior_authorization' | 'prior_authorization_submission' | 'coverage_requirements' | 'documentation',
  ) {
   const taskReference = reference(fields(command, ['taskReference']).taskReference, 'Task')
   const opened = await this.#open(input)
@@ -344,6 +351,34 @@ export class RegisteredEmployeeClinicalCareClient{
   return result
  }
 
+ /** Sends the reviewed preauthorization for the same human Task. Clinical transitions and billing are separate. */
+ async submitEmergencyPriorAuthorization(
+  input: RegisteredEmployeeClinicalCareInput,
+  command: Readonly<{taskReference: string}>,
+  resolveSubmission: RegisteredEmergencyPriorAuthorizationSubmissionResolver,
+ ): Promise<Awaited<ReturnType<PayerPriorAuthorizationSubmissionClient['submit']>>> {
+  const current = await this.#openHumanPayerAuthority(input, command, 'prior_authorization_submission', resolveSubmission)
+  if (!current) return {status: 'unavailable'}
+  const {selected, requireCurrent} = current
+  const {submission} = selected
+  const {bundle, selection, bearerToken} = submission
+  await requireCurrent()
+  const review = await selected.payer.submit({
+   bundle, selection, bearerToken,
+   async isCurrent(transmission) {
+    await requireCurrent()
+    if (await submission.isCurrent(transmission) !== true) return false
+    return requireCurrent()
+   },
+   async reserveSubmission(transmission) {
+    await requireCurrent()
+    return submission.reserveSubmission(transmission)
+   },
+  })
+  await requireCurrent()
+  return review
+ }
+
  /** Queries a payer about the approved draft order without changing clinical Task state. */
  async queryEmergencyCoverageRequirements(
   input: RegisteredEmployeeClinicalCareInput,
@@ -388,7 +423,7 @@ export class RegisteredEmployeeClinicalCareClient{
  async #openHumanPayerAuthority<T extends HumanPayerAuthority>(
   input: RegisteredEmployeeClinicalCareInput,
   command: Readonly<{taskReference: string}>,
-  operation: 'prior_authorization' | 'coverage_requirements' | 'documentation',
+  operation: 'prior_authorization' | 'prior_authorization_submission' | 'coverage_requirements' | 'documentation',
   resolve: HumanPayerResolver<T>,
  ) {
   const {opened, row, binding} = await this.#openAssignedPayerTask(input, command, operation)
