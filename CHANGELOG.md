@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-## 0.12.1 - 2027-01-02
+## 0.12.2 - 2027-01-02
 
 - Register confirmed personal DICOM imports through the signed and encrypted Communication batch. Verify the returned ImagingStudy identifiers against the complete requested set.
 
-- Submit an explicitly reviewed single-service PAS request with the completed, revision-pinned DTR response. Bind it to the assigned human Task and require a one-use reservation before transmitting to the payer.
-
 - Pin SOS Data Utils 0.8.20 for the verified DICOMweb and Communication registration contracts.
+
+## 0.12.1 - 2027-01-02
+
+- Submit an explicitly reviewed single-service PAS request with the completed, revision-pinned DTR response. Bind it to the assigned human Task and require a one-use reservation before transmitting to the payer.
 
 - Require registered encrypted Gateway transport for configured indexed and disclosed clinic invoice PDF and FHIR downloads.
 
