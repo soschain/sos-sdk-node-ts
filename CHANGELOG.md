@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Submit an explicitly reviewed single-service PAS request with the completed, revision-pinned DTR response. Bind it to the assigned human Task and require a one-use reservation before transmitting to the payer.
+
 ## 0.12.1 - 2027-01-02
 
 - Require registered encrypted Gateway transport for configured indexed and disclosed clinic invoice PDF and FHIR downloads.

@@ -1,4 +1,5 @@
 // Flow contract: a registered member's current PIN/DCR identity and independent active Encounter Consent admit only fixed Task triage reads/transitions. Real AES/full-PQC custody and signed/encrypted GW peers bind issuer/audience/thread; GW licence denials and rejected or absent conditional-write receipts remain denials. A separate payer query works only for the current clinical assignee and an authorized coverage binding. Veterinary eligibility additionally requires the insured animal and current responsible-person authorization. Human CRD uses the authenticated Task and current draft-order authority. A payer outage never mutates triage. No generic transport, controller opener, browser role, native-FHIR payload or arbitrary route grants authority.
+// A manually authorized PAS submission consumes the exact EHR-completed DTR revision after care starts. The current assignee and payer grant stay independent of care and the submission is reserved once.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {once} from 'node:events'
@@ -90,7 +91,16 @@ async function fixture(contactKind='phone', occupation=role, sector=defaultRoute
    body={data:[{resource:row,response:{status:'200'}}]}
   }else if(state.fault==='batch_conflict'){
    body={data:[{response:{status:'412'}}]}
-  }else body={data:state.fault==='missing_receipt'?[]:[{response:{status:'200'}}]}
+  }else{
+   if(state.persistTaskTransition&&job.path===prefix+'/_batch'&&state.fault!=='missing_receipt'){
+    const [{resource,request}]=job.message.body.data
+    assert.equal(resource.id,task.id)
+    assert.equal(request.ifMatch,`W/"${task.meta.claims['Task.meta.versionId']}"`)
+    const nextVersion=String(Number(task.meta.claims['Task.meta.versionId'])+1)
+    Object.assign(task.meta.claims,resource.meta.claims,{'Task.meta.versionId':nextVersion})
+   }
+   body={data:state.fault==='missing_receipt'?[]:[{response:{status:'200'}}]}
+  }
   const response={iss:state.fault==='issuer'?`${providerDid}:foreign`:providerDid,aud:state.fault==='audience'?`${actorDid}:foreign`:actorDid,thid:state.fault==='thread'?'unrelated-thread':job.message.thid,body}
   const responsePacked=await peer.packForRecipientWithContext(response,actorDid,{context:peerContext});await state.afterDecrypt?.()
   return new Response(new URLSearchParams({response:responsePacked}).toString(),{status:200})
@@ -536,7 +546,7 @@ test('binds a manual PAS lookup to the assigned human Task and starts care durin
  assert.equal(payerRequests.length, 4)
 })
 
-test('checks coverage requirements for the assigned human Task and retrieves authorized DTR packages without blocking care', async t => {
+test('checks CRD and DTR and submits reviewed documentation from the assigned human Task without blocking care', async t => {
  const s = await fixture('phone', HealthcareActorRoles.GeneralistMedicalPractitioner, DataspaceSectors.HealthCare)
  const {command} = callbackFixture(s)
  const client = new (need())(s.options)
@@ -552,6 +562,9 @@ test('checks coverage requirements for the assigned human Task and retrieves aut
    subject: {reference: 'Patient/ehr-member'}, extension: [
     {url: profile + 'qr-context', valueReference: {reference: 'ServiceRequest/draft'}},
     {url: profile + 'qr-coverage', valueReference: {reference: 'Coverage/primary'}},
+    {url: profile + 'intendedUse', valueCodeableConcept: {coding: [{
+     system: 'http://hl7.org/fhir/us/davinci-crd/CodeSystem/coverage-information-codes', code: 'withpa',
+    }]}},
    ]}},
  ]}
  const server = createServer(async (request, response) => {
@@ -567,6 +580,19 @@ test('checks coverage requirements for the assigned human Task and retrieves aut
    if (mode === 'dtr-reassigned') task[T.Owner] = groupReference
    return response.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify({
     resourceType: 'Parameters', parameter: [{name: 'packagebundle', resource: packageBundle}],
+   }))
+  }
+  if (request.url === '/fhir/Claim/$submit') {
+   const claim = body.entry[0].resource
+   const pas = 'http://hl7.org/fhir/us/davinci-pas/StructureDefinition/'
+   const review = {resourceType: 'ClaimResponse', id: 'pended-review', status: 'active', use: 'preauthorization',
+    outcome: 'complete', patient: claim.patient, insurer: claim.insurer, request: {reference: 'Claim/' + claim.id},
+    insurance: claim.insurance, item: [{itemSequence: 1, adjudication: [{extension: [{
+     url: pas + 'extension-reviewAction', extension: [{url: pas + 'extension-reviewActionCode',
+      valueCodeableConcept: {coding: [{system: 'https://codesystem.x12.org/005010/306', code: 'A4'}]}}],
+    }]}]}]}
+   return response.writeHead(200, {'content-type': 'application/fhir+json'}).end(JSON.stringify({
+    resourceType: 'Bundle', type: 'collection', entry: [{resource: review}],
    }))
   }
   const order = body.context.draftOrders.entry[0].resource
@@ -648,7 +674,8 @@ test('checks coverage requirements for the assigned human Task and retrieves aut
  await assert.rejects(async () => retrieve({taskReference: command.taskReference, assertionId: 'forged'}), /binding_denied/)
  mode = 'answer'
  let requestIndex = payerRequests.length
- assert.deepEqual(await retrieve(), {status: 'matched', packages: [packageBundle]})
+ const received = await retrieve()
+ assert.deepEqual(received, {status: 'matched', packages: [packageBundle]})
  assert.equal(payerRequests[requestIndex].path, '/cds-services/emergency-order-sign')
  assert.deepEqual(payerRequests[requestIndex + 1], {path: '/fhir/Questionnaire/$questionnaire-package', body: {
   resourceType: 'Parameters', parameter: [
@@ -670,10 +697,71 @@ test('checks coverage requirements for the assigned human Task and retrieves aut
  assert.deepEqual(await retrieve(), {status: 'unavailable'})
  assert.deepEqual(await query(), {status: 'unavailable'})
  assert.deepEqual(s.state.mutations, [])
+ s.state.persistTaskTransition = true
  const started = await client.transitionEmergencyTriageTask(s.input, {taskReference: command.taskReference, action: 'start'})
  assert.equal(started.entry.claims[T.Status], 'in-progress')
  assert.equal(s.state.mutations.length, 1)
  assert.equal(payerRequests.length, 12)
+
+ const completed = {...received.packages[0].entry[1].resource, id: 'clinical-response', meta: {versionId: '2'},
+  status: 'completed', item: [{linkId: 'question-one', answer: [{valueString: 'synthetic reviewed answer'}]}]}
+ const ref = reference => ({reference})
+ const patient = 'Patient/ehr-member', encounter = 'Encounter/ehr-encounter', coverage = 'Coverage/primary'
+ const provider = 'Organization/ehr-clinic', insurer = 'Organization/payer', claim = 'Claim/reviewed-request'
+ const transaction = {system: 'https://ehr.example.test/pas', value: 'reviewed-transaction'}
+ const timestamp = '2026-01-01T00:00:00Z'
+ const bundle = {resourceType: 'Bundle', type: 'collection', identifier: transaction, timestamp, entry: [
+  {resourceType: 'Claim', id: 'reviewed-request', status: 'active', use: 'preauthorization', created: timestamp,
+   type: {coding: [{system: 'http://terminology.hl7.org/CodeSystem/claim-type', code: 'professional'}]},
+   priority: {coding: [{system: 'http://terminology.hl7.org/CodeSystem/processpriority', code: 'normal'}]},
+   provider: ref(provider), patient: ref(patient), insurer: ref(insurer),
+   insurance: [{sequence: 1, focal: true, coverage: ref(coverage)}],
+   supportingInfo: [{sequence: 1, category: {coding: [{system: 'http://terminology.hl7.org/CodeSystem/claiminformationcategory',
+    code: 'info'}]}, valueReference: ref('QuestionnaireResponse/clinical-response')}],
+   item: [{sequence: 1, informationSequence: [1], encounter: [ref(encounter)],
+    productOrService: {coding: [{system: 'http://snomed.info/sct', code: '363680008'}]}}]},
+  {resourceType: 'Patient', id: 'ehr-member'},
+  {resourceType: 'Organization', id: 'ehr-clinic', name: 'Synthetic clinic'},
+  {resourceType: 'Organization', id: 'payer', name: 'Synthetic payer'},
+  {resourceType: 'Encounter', id: 'ehr-encounter', subject: ref(patient), status: 'in-progress',
+   class: {system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'EMER'}},
+  discovery.coverage, {...discovery.order, status: 'active'}, completed,
+ ].map(resource => ({fullUrl: 'https://ehr.example.test/fhir/' + resource.resourceType + '/' + resource.id, resource}))}
+ const pasSubmission = api.createPayerPriorAuthorizationSubmissionClient({
+  baseUrl: 'http://127.0.0.1:' + server.address().port + '/fhir', insurerReference: insurer, allowLoopbackHttp: true,
+ })
+ const reviewedDigest = createHash('sha256').update(JSON.stringify(bundle)).digest('hex')
+ const selection = {patient, provider, coverage, claim, itemSequence: 1, encounter, order: 'ServiceRequest/draft',
+  questionnaire: completed.questionnaire, questionnaireResponse: 'QuestionnaireResponse/clinical-response',
+  questionnaireResponseVersion: '2', transaction}
+ let ehrRevision = '2'
+ const resolveSubmission = async binding => ({
+  ...await resolve(binding), payer: pasSubmission, submission: {
+   bundle, selection, bearerToken: 'synthetic-pas-token',
+   async isCurrent(approved) {return ehrRevision === '2' && approved.bundleSha256 === reviewedDigest},
+   reserveSubmission: approved => s.vault.runTransaction(async vault => {
+    const section = 'synthetic-pas-reservations'
+    if (await vault.get(section, approved.transaction.value)) return false
+    return vault.put(section, {id: approved.transaction.value, digest: approved.bundleSha256})
+   }),
+  },
+ })
+ const submit = (params = {taskReference: command.taskReference}) =>
+  client.submitEmergencyPriorAuthorization(s.input, params, resolveSubmission)
+ mode = 'answer'
+ await assert.rejects(() => submit({taskReference: command.taskReference, bundle}), /binding_denied/)
+ ehrRevision = '3'
+ assert.deepEqual(await submit(), {status: 'unavailable'})
+ ehrRevision = '2'
+ assert.deepEqual(await submit(), {status: 'matched', responseId: 'pended-review', itemSequence: 1, reviewActionCode: 'A4'})
+ assert.deepEqual(await submit(), {status: 'unavailable'})
+ assert.deepEqual(payerRequests.slice(12), [{path: '/fhir/Claim/$submit', body: bundle}])
+ assert.deepEqual(await s.vault.get('synthetic-pas-reservations', transaction.value),
+  {id: transaction.value, digest: reviewedDigest})
+ const tasks = await client.listEmergencyTriageTasks(s.input)
+ const authoritative = tasks.find(({entry}) => entry.reference === command.taskReference)
+ assert.equal(authoritative.entry.claims[T.Status], 'in-progress')
+ assert.equal(s.state.mutations.length, 1)
 })
 
 test('checks the enrolled animal and responsible-person authority before and after a veterinary payer lookup', async t => {

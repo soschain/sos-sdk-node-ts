@@ -122,6 +122,31 @@ withholds the payer's result. The registered-client test uses a signed
 Gateway fixture and a synthetic PAS endpoint over HTTP. It starts care
 with the payer unavailable.
 
+Use `createPayerPriorAuthorizationSubmissionClient` for an approved
+single-service PAS request that includes a completed DTR questionnaire
+response. The EHR owns form completion and supplies its reviewed R4
+Bundle. The SDK checks the exact response revision, payer, patient,
+Coverage, Encounter and order, the payer's DTR prior authorization
+purpose, and the Claim item's reference to the supporting documentation.
+The authorization callback checks the exact Bundle digest. The host
+atomically reserves the transaction in its scoped Vault before sending.
+The SDK sends the original approved Bundle to the enrolled payer and
+returns only the correlated item review. When an answer is lost, the
+existing reservation prevents automatic resubmission. Reconcile the
+outcome using the payer's inquiry and follow-up workflow.
+[HL7 DTR downstream use](https://hl7.org/fhir/us/davinci-dtr/en/specification.html#passing-dtr-questionnaireresponses-to-downstream-processes)
+[HL7 PAS submission](https://hl7.org/fhir/us/davinci-pas/en/OperationDefinition-Claim-submit.html)
+
+`RegisteredEmployeeClinicalCareClient.submitEmergencyPriorAuthorization`
+accepts the Task reference and resolves the EHR submission through the
+current human assignee's authority. It rechecks the Task and disclosure
+before the reservation, before sending and after the payer answers.
+The local integration exercised a signed Gateway fixture, a synthetic
+payer on loopback, and a transactional memory Vault. Care started
+during an outage, then the exact completed DTR response was sent once.
+The payer returned a pending review. The Task readback remained in
+progress, and the same submission could not trigger a second payer call.
+
 Starting emergency care, submitting authorization requests, tracking subscription
 notifications and reconciling final invoice amounts remain independent
 operations. Local HTTP tests exercise completed and pending reviews,
