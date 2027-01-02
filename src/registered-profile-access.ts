@@ -2,13 +2,15 @@ import {createHash,createPublicKey,randomBytes,randomUUID,verify} from 'node:cry
 import {CryptographyService,type PublicJwk} from 'antifraud-data-utils-ts/cryptography'
 import {ActorKinds} from 'antifraud-data-utils-ts/actor-kinds'
 import {normalizeUuid} from 'antifraud-data-utils-ts/organization-identity'
-import {CompositionAttesterModes} from 'fhir-data-utils-ts'
+import {CompositionAttesterModes,ResourceTypesFhirR4} from 'fhir-data-utils-ts'
+import {ImagingStudyClaim} from 'fhir-data-utils-ts/claims'
 import type {RegisteredProfileBinding,RegisteredProfileRecord,RegisteredProfileSessionRecord,RegisteredProfileAuthorizedSubject,RegisteredProfileAttester} from 'sos-data-utils-ts/registered-profile-contract'
 import type {PollOptions} from 'sos-data-utils-ts/gateway-transport-contract'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
-import {buildPersonalImagingStudyScope} from 'sos-data-utils-ts/personal-imaging-study-contract'
+import {buildPersonalImagingStudyRegistration,buildPersonalImagingStudyScope,dicomStudyIdentifierPrefix,type PersonalImagingStudyRegistration} from 'sos-data-utils-ts/personal-imaging-study-contract'
+import {GatewayRouteFormats,GatewayRouteSections} from 'sos-data-utils-ts/gateway-response-contract'
 import {RegisteredProfileSessions,type RegisteredProfileSessionsOptions} from './registered-profile-sessions.js'
-import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter} from './registered-gateway-transport.js'
+import {RegisteredGatewayTransport,createVerifiedGatewaySecureAdapter,gatewayResponseEntries} from './registered-gateway-transport.js'
 import {openRegisteredCommunicationWallet} from './registered-communication-wallet.js'
 import {SosGatewaySubjectDirectoryClient,type AuthorizedIndividualSubject,type AuthorizedSubjectVerifiedContact} from './subject-card-directory-client.js'
 import type {RegisteredSmartTokenAlgorithm} from './registered-did-keys.js'
@@ -339,6 +341,32 @@ export class RegisteredProfileAccess{
    return openCached(current,concurrent)
   }
   return {accessToken,subjectDid,scope}
+ }
+
+ async registerPersonalImagingStudies(input:AuthInput&Readonly<{
+  subjectDid:string;studies:readonly PersonalImagingStudyRegistration[]
+ }>){
+  const grant=await this.requestPersonalImagingStudyAccess(input)
+  const opened=await this.opened(input)
+  if(this.imagingSelection(opened,input.subjectDid).subjectDid!==grant.subjectDid)throw denied()
+  const operationId=randomUUID()
+  const body=buildPersonalImagingStudyRegistration({operationId,subjectDid:grant.subjectDid,studies:input.studies})
+  const path=`${this.route(input)}/${GatewayRouteSections.Individual}/${GatewayRouteFormats.FhirApi}/${ResourceTypesFhirR4.Communication}/_batch`
+  const message={iss:opened.profile.actorDid,aud:this.options.gateway.providerDid,thid:operationId,jti:operationId,body}
+  const result=await(await this.transport(input,opened)).exchange(path,message,this.options.gateway.responseIssuer,this.options.pollOptions,grant.accessToken)
+  const entries=gatewayResponseEntries(result.poll.body)
+  if(entries.length!==input.studies.length)throw denied()
+  const receipts=input.studies.map(({id,studyUid})=>{
+   const matches=entries.filter(entry=>record(entry.resource).id===id)
+   if(matches.length!==1||Number(record(matches[0].response).status)!==200)throw denied()
+   const resource=record(matches[0].resource)
+   const claims=record(record(resource.meta).claims)
+   if(resource.resourceType!==ResourceTypesFhirR4.ImagingStudy
+    ||claims[ImagingStudyClaim.Identifier]!==`${dicomStudyIdentifierPrefix}${studyUid}`)throw denied()
+   return resource
+  })
+  if(this.imagingSelection(await this.opened(input),input.subjectDid).subjectDid!==grant.subjectDid)throw denied()
+  return receipts
  }
  /** Issue a one-shot grant for the device on the selected card without replacing its clinical session. */
  async requestPatientDeviceObservationAccess(input:AuthInput&Readonly<{subjectDid:string;deviceReference:string}>){

@@ -14,9 +14,10 @@ import {openServerProfileCustodyKeys} from '../dist/server-profile-custody-keys.
 import {CryptographyService} from 'antifraud-data-utils-ts/cryptography'
 import {encodeMultibaseSha3} from 'antifraud-data-utils-ts/encoding'
 import {HL7_CODING_SYSTEM_V3_ROLE_CODE} from 'fhir-data-utils-ts'
+import {CommunicationClaim} from 'fhir-data-utils-ts/claims'
 import {REPOSITORY_SAFE_EXAMPLES as safe} from 'sos-data-utils-ts/repository-privacy'
 import {buildScopeSmartCompositionAccess} from 'sos-data-utils-ts/consent-smart-scopes'
-import {buildPersonalImagingStudyScope} from 'sos-data-utils-ts/personal-imaging-study-contract'
+import {buildPersonalImagingStudyScope,PERSONAL_IMAGING_STUDY_IMPORT_EXAMPLE} from 'sos-data-utils-ts/personal-imaging-study-contract'
 import {TransactionalMemoryVaultRepository} from '../dist/transactional-vault.js'
 import {createAesGcmProfileSealer} from '../dist/profile-sealer.js'
 import {protectServerProfileSecret} from '../dist/server-profile-protection.js'
@@ -48,6 +49,7 @@ const observationRoot=buildScopeSmartCompositionAccess({subjectDid:patient,secti
 const observationScope=`${observationRoot} organization/Observation.r?${new URLSearchParams({subject:patient,device:`Device/${safe.wearableUuid}`})}`
 const withdrawalScope=observationScope.replace('organization/Observation.r?', 'organization/Observation.u?')
 const imagingStudyScope=buildPersonalImagingStudyScope(patient)
+const imagingRegistrationPath=`/${route.tenantId}/cds-${route.jurisdiction}/v1/${route.sector}/individual/org.hl7.fhir.api/Communication/_batch`
 
 const requestedCrud=buildScopeSmartCompositionAccess({subjectDid:alias,accessVerb:'cruds'})
 const canonicalCrud=buildScopeSmartCompositionAccess({subjectDid:patient,accessVerb:'cruds'})
@@ -110,13 +112,19 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
    ageRequests.push(claims.jti)
    return Response.json(ageOffer,{status:201})
   }
-  assert.equal(options.method,'POST');assert.equal(options.headers.Authorization,`Bearer ${accountToken}`)
+  const path=new URL(url).pathname
+  assert.equal(options.method,'POST')
+  if(path===imagingRegistrationPath||path===`${imagingRegistrationPath}-response`){
+   assert.match(options.headers.Authorization,/^Bearer [^.]+\.[^.]+\.[^.]+$/u)
+   const {scope}=JSON.parse(Buffer.from(options.headers.Authorization.split('.')[1],'base64url'))
+   assert.equal(scope,imagingStudyScope)
+  }else assert.equal(options.headers.Authorization,`Bearer ${accountToken}`)
   assert.equal(options.headers['Content-Type'],'application/x-www-form-urlencoded')
   const compact=new URLSearchParams(options.body).get('request');assert.ok(compact)
   const opened=await peer.unpackWithContext(compact,{context:peerContext}),message=opened.content
   assert.equal(await crypto.verifyJws(opened.meta.jws.compact,clientSigning),true)
   assert.equal(message.iss,actorDid);assert.equal(message.client_id,clientId)
-  const path=new URL(url).pathname;requests.push({path,message})
+  requests.push({path,message})
   if(!path.endsWith('-response')){
    jobs.set(message.thid,{message,path,polls:0})
    return new Response('{}',{status:202})
@@ -163,6 +171,13 @@ async function fixture(t,{smartAlg='ML-DSA-44',policyAlg=smartAlg,member=false,m
     accessToken=`${signed.protected}.${signed.payload}.${signed.signature}`
    }
    body={access_token:accessToken,token_type:'Bearer',expires_in:120,scope,subject:fault==='patient'?`${selectedPatient}:foreign`:selectedPatient}
+  }else if(job.path===imagingRegistrationPath){
+   const claims=job.message.body.data[0].resource.meta.claims
+   assert.equal(claims[CommunicationClaim.Subject],patient)
+   const collection=JSON.parse(Buffer.from(claims[CommunicationClaim.ContentAttachmentData],'base64').toString('utf8'))
+   body={resourceType:'Bundle',type:'batch-response',data:collection.entry.map(({resource})=>({
+    resource: fault==='imaging-wrong-id'?{...resource,id:safe.resourceUuid}:resource,response:{status:'200'},
+   }))}
   }else if(job.path.includes('/License/'))body={data:[{resource:{data:[]}}]}
   else{
    assert.equal(job.message.aud,providerDid)
@@ -541,6 +556,22 @@ test('reuses a sealed imaging grant until it expires, without changing the selec
  f.state.advance(115_000)
  assert.notEqual((await f.access.requestPersonalImagingStudyAccess(input)).accessToken,first.accessToken)
  assert.equal(requests(),2)
+})
+
+test('registers a confirmed DICOM import as a signed and encrypted Communication and verifies the returned study',async t=>{
+ const f=await begin(t), auth=request(f.sessionId)
+ const input={...auth,subjectDid:alias}
+ await f.access.refreshAuthorizedSubjects({...auth,verifiedContact:{email:safe.firstContactEmail}})
+ await f.access.selectAuthorizedSubject({...input,scopes:[requestedScope]})
+ const [{studyUid}]=PERSONAL_IMAGING_STUDY_IMPORT_EXAMPLE.manifest
+ const id=Buffer.alloc(32,42).toString('base64url')
+ const [receipt]=await f.access.registerPersonalImagingStudies({...input,studies:[{id,studyUid}]})
+ assert.equal(receipt.id,id)
+ assert.equal(receipt.resourceType,'ImagingStudy')
+ assert.equal(f.state.requests.filter(row=>row.path===imagingRegistrationPath).length,1)
+ f.state.setFault('imaging-wrong-id')
+ await assert.rejects(f.access.registerPersonalImagingStudies({...input,studies:[{id,studyUid}]}))
+ await assert.rejects(f.access.registerPersonalImagingStudies({...input,subjectDid:secondAlias,studies:[{id,studyUid}]}))
 })
 
 test('concurrent first requests for the same imaging grant recover the committed token',async t=>{
