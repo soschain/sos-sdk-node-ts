@@ -1,6 +1,6 @@
 // Flow contract: the holder and disclosed professional can read the same exact, versioned invoice under independent portal sessions. FHIR export pins the complete authorized selection and the authority's clinic identity mapping across original readback. A scope change with identical PDF bytes still prevents export.
 // The configured indexed portal forwards its enrolled transport only for the exact current selection.
-// An opt-in deployment using an older Antifraud SDK fails before any protected reads.
+// Both configured access paths reject a missing transport or an older Antifraud SDK before any protected reads.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -130,7 +130,7 @@ test('uses configured encrypted verification only when the installed BFF support
   const directory = await mkdtemp(join(tmpdir(), 'configured-encrypted-invoice-'))
   t.after(() => rm(directory, {recursive: true, force: true}))
   const portalOrigin = 'https://personal.example.invalid'
-  const open = async (label, supportsEncrypted, kind = 'indexed') => {
+  const open = async (label, supportsEncrypted, kind = 'indexed', hasCustody = true) => {
     const document = {issuerReference, pdf: kind === 'indexed' ? holder : clinic, projection}
     const root = join(directory, label)
     const antifraud = join(root, 'node_modules/antifraud-sdk-node-ts')
@@ -171,13 +171,15 @@ test('uses configured encrypted verification only when the installed BFF support
         if (cookie === 'session:lost' && ++reads > 1) return undefined
         return document
       }
-      exports.resolveInvoiceCommunication = async (cookie, selection) => {
+      ${hasCustody ? `exports.resolveInvoiceCommunication = async (cookie, selection) => {
         if (cookie !== 'session:current' || selection.gatewayAccessToken !== document.pdf.gatewayAccessToken) return undefined
         return {seal: async () => 'transport-for-holder', openVerifiedReply: async () => undefined}
-      }
+      }` : ''}
     `)
     return () => sdk.openConfiguredPortalInvoiceDocuments(authority, kind)
   }
+  assert.throws(await open('missing-holder', true, 'indexed', false), /encrypted invoice/i)
+  assert.throws(await open('missing-disclosure', 'delegated', 'disclosed', false), /encrypted invoice/i)
   assert.throws(await open('older', false), /encrypted invoice/i)
   assert.throws(await open('disclosed', true, 'disclosed'), /indexed.*authority|encrypted invoice/i)
   const configured = (await open('current', true))()

@@ -120,14 +120,14 @@ export function openConfiguredPortalInvoiceDocuments(authorityPath: string, acce
   }
   const {resolveInvoiceCommunication} = authority
   const requiredMethod = accessKind === 'indexed' ? 'prepareIndexedInvoiceVerification' : 'prepareDisclosedInvoiceVerification'
-  if (resolveInvoiceCommunication !== undefined && (typeof resolveInvoiceCommunication !== 'function'
-    || typeof AntifraudGatewayClient?.prototype?.[requiredMethod] !== 'function')) {
+  if (typeof resolveInvoiceCommunication !== 'function'
+    || typeof AntifraudGatewayClient?.prototype?.[requiredMethod] !== 'function') {
     throw new TypeError('Encrypted invoice verification requires a matching authority and a compatible Antifraud SDK.')
   }
   return createAuthorizedPortalInvoiceDocuments({
     portalOrigin: authority.portalOrigin, pdfPath: '/api/invoices/pdf', exporterReference: authority.exporterReference,
     buildCollection: buildDocumentBackedInvoiceCollection,
-    ...(resolveInvoiceCommunication ? {resolveInvoiceCommunication: resolveInvoiceCommunication.bind(authority)} : {}),
+    resolveInvoiceCommunication: resolveInvoiceCommunication.bind(authority),
     createPdfRoute: config => createVerifiedInvoicePdfRoute({
       ...config, gatewayEndpoint: authority.gatewayEndpoint, allowLoopbackTest: authority.allowLoopbackTest,
     }),
