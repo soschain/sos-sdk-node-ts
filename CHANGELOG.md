@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Require registered encrypted Gateway transport for configured indexed and disclosed clinic invoice PDF and FHIR downloads.
+## 0.12.1 - 2027-01-02
 
-## 0.12.1 - 2027-01-01
+- Require registered encrypted Gateway transport for configured indexed and disclosed clinic invoice PDF and FHIR downloads.
 
 - Pin SOS SDK Core 0.8.10 for registered device panel projection.
 
