@@ -158,15 +158,17 @@ export checks the clinical Invoice issuer against that reference. PDF access
 continues to bind to the commercial issuer and signed version. The request
 pins the complete selection, including the mapping, until readback finishes.
 
-An indexed portal authority can opt in to registered encrypted verification
-with `resolveInvoiceCommunication(cookie, selection)`. The configured
-authority resolves transport for the current session and the exact already
-authorized PDF selection. The SOS SDK checks that selection again before
-passing the adapter to the shared Antifraud PDF BFF. Its installed
-Antifraud Node SDK must support `prepareIndexedInvoiceVerification`.
-The same protected PDF read is required before exporting the unsigned
-FHIR R4 or R5 collection. Disclosed access retains its independently
-governed grant path.
+Both configured portal authorities require registered encrypted verification
+through `resolveInvoiceCommunication(cookie, selection)`. The authority
+resolves transport for the current session and the exact authorized PDF
+selection. The SOS SDK rechecks that selection before passing the transport
+to the shared Antifraud PDF BFF. The installed Antifraud Node SDK must
+provide `prepareIndexedInvoiceVerification` for the holder and
+`prepareDisclosedInvoiceVerification` for staff with a disclosure grant.
+The BFF cannot open the configured reader without the applicable capability.
+The browser downloads from its BFF, and the BFF retrieves the original
+using the encrypted Gateway POST exchange. The same original must be
+read and verified before exporting an unsigned FHIR R4 or R5 collection.
 
 [HL7 FHIR R4 CoverageEligibilityRequest](https://hl7.org/fhir/R4/coverageeligibilityrequest.html)
 [HL7 FHIR R4 CoverageEligibilityResponse](https://hl7.org/fhir/R4/coverageeligibilityresponse.html)
