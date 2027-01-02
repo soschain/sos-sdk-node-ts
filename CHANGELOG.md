@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Register confirmed personal DICOM imports through the signed and encrypted Communication batch. Verify the returned ImagingStudy identifiers against the complete requested set.
+
 ## 0.12.1 - 2027-01-02
 
 - Require registered encrypted Gateway transport for configured indexed and disclosed clinic invoice PDF and FHIR downloads.
